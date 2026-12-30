@@ -1,8 +1,8 @@
 name: Publish to npm
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -12,12 +12,16 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,35 +30,76 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-          registry-url: 'https://registry.npmjs.org'
           cache: npm
           cache-dependency-path: npm-shrinkwrap.json
-      - name: Verify release tag matches package.json version
-        if: github.event_name == 'release'
+      - name: Check whether package.json version is already published on npm
+        id: version
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           node -e '
             const fs = require("node:fs");
-            const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const expected = `v${version}`;
-            if (process.env.RELEASE_TAG !== expected) {
-              throw new Error(`Release tag ${process.env.RELEASE_TAG} does not match package.json (${expected})`);
+            const { name, version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+              throw new Error(`Invalid package.json version: ${version}`);
             }
+            const dryRun = process.env.DRY_RUN === "true";
+            (async () => {
+              const url = `https://registry.npmjs.org/${encodeURIComponent(name)}`;
+              const res = await fetch(url, {
+                headers: { Accept: "application/vnd.npm.install-v1+json" },
+                signal: AbortSignal.timeout(15_000),
+              });
+              let alreadyPublished = false;
+              if (res.status === 200) {
+                const meta = await res.json();
+                alreadyPublished = Boolean(meta.versions && Object.prototype.hasOwnProperty.call(meta.versions, version));
+              } else if (res.status !== 404) {
+                throw new Error(`npm registry returned HTTP ${res.status} for ${url}`);
+              }
+              const shouldPublish = dryRun || !alreadyPublished;
+              console.log(`${name}@${version}: alreadyPublished=${alreadyPublished}, dryRun=${dryRun}, shouldPublish=${shouldPublish}`);
+              fs.appendFileSync(
+                process.env.GITHUB_OUTPUT,
+                `version=${version}\nshould_publish=${shouldPublish}\nalready_published=${alreadyPublished}\n`,
+              );
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
           '
-      - run: npm ci --ignore-scripts
-      - run: npm run verify:lockfile
-      - run: npm audit --omit=dev --audit-level=low
-      - run: npm audit --audit-level=moderate
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm test
+      - name: Install dependencies and verify
+        if: steps.version.outputs.should_publish == 'true'
+        run: |
+          npm ci --ignore-scripts
+          npm run verify:lockfile
+          npm audit --omit=dev --audit-level=low
+          npm audit --audit-level=moderate
+          npm run typecheck
+          npm run build
+          npm test
       - name: Publish via npm Trusted Publishing (OIDC)
+        if: steps.version.outputs.should_publish == 'true'
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
             npm publish --access public --dry-run
           else
-            npm publish --access public
+            npm publish --access public --loglevel=verbose
           fi
+      - name: Create GitHub Release for newly published version
+        if: steps.version.outputs.should_publish == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists; skipping."
+            exit 0
+          fi
+          gh release create "$TAG" \
+            --target "${GITHUB_SHA}" \
+            --title "${TAG}" \
+            --generate-notes
