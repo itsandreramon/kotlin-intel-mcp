@@ -29,6 +29,13 @@ if (!rootEntry) {
   process.exit(1);
 }
 
+if (lock.version !== pkg.version || rootEntry.version !== pkg.version) {
+  console.error(
+    `ERROR: Version mismatch between package.json (${pkg.version}) and npm-shrinkwrap.json (${lock.version} / ${rootEntry.version})`,
+  );
+  process.exit(1);
+}
+
 if (JSON.stringify(rootEntry.bin) !== JSON.stringify(pkg.bin)) {
   console.error(
     `ERROR: Root bin mismatch between package.json (${JSON.stringify(pkg.bin)}) and npm-shrinkwrap.json (${JSON.stringify(rootEntry.bin)})`,
