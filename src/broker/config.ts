@@ -15,6 +15,7 @@ export interface BrokerConfig {
   readonly downloadAdditionalArtifacts: boolean;
   readonly offline: boolean;
   readonly readOnly: boolean;
+  readonly watchFiles: boolean;
   readonly auditLogPath?: string;
   readonly cacheDir: string;
   readonly configDir: string;
@@ -33,6 +34,7 @@ interface RawConfigFile {
   downloadAdditionalArtifacts?: unknown;
   offline?: unknown;
   readOnly?: unknown;
+  watchFiles?: unknown;
   auditLogPath?: unknown;
   cacheDir?: unknown;
 }
@@ -118,6 +120,10 @@ export function loadBrokerConfig(
       overrides.readOnly ??
       parseBooleanEnv(env['KOTLIN_INTEL_READ_ONLY']) ??
       booleanOrDefault(fileConfig.readOnly, false),
+    watchFiles:
+      overrides.watchFiles ??
+      parseBooleanEnv(env['KOTLIN_INTEL_WATCH']) ??
+      booleanOrDefault(fileConfig.watchFiles, true),
     cacheDir:
       overrides.cacheDir ??
       nonEmptyString(env['KOTLIN_INTEL_CACHE_DIR']) ??
