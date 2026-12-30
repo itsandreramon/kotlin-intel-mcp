@@ -1,0 +1,126 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { detectAndroidHome, resolveWorkspace } from '../../src/workspace/resolver.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return fs.realpathSync(dir);
+}
+
+function writeFile(filePath: string, content = ''): string {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf8');
+  return filePath;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('resolveWorkspace', () => {
+  it('promotes nested includeBuild (gradle/build-logic) to the outer Gradle root', () => {
+    const root = makeTempDir('kt-intel-composite-');
+    fs.mkdirSync(path.join(root, '.git'));
+    writeFile(
+      path.join(root, 'settings.gradle.kts'),
+      `pluginManagement {\n  includeBuild("gradle/build-logic")\n}\ninclude(":app")\n`,
+    );
+    writeFile(path.join(root, 'gradle/build-logic/settings.gradle.kts'), 'rootProject.name = "build-logic"\n');
+    const target = writeFile(path.join(root, 'gradle/build-logic/src/main/kotlin/Plugin.kt'), 'class Plugin\n');
+
+    const resolved = resolveWorkspace(target);
+
+    expect(resolved.root).toBe(root);
+    expect(resolved.buildTool).toBe('gradle');
+  });
+
+  it('keeps standalone sample build as its own workspace root when not included via includeBuild', () => {
+    const root = makeTempDir('kt-intel-sample-');
+    fs.mkdirSync(path.join(root, '.git'));
+    writeFile(path.join(root, 'settings.gradle.kts'), 'rootProject.name = "sdk"\ninclude(":core")\n');
+    writeFile(path.join(root, 'sample/settings.gradle.kts'), 'rootProject.name = "sample"\ninclude(":shared")\n');
+    const sampleFile = writeFile(path.join(root, 'sample/shared/src/commonMain/kotlin/App.kt'), 'class App\n');
+
+    const resolved = resolveWorkspace(sampleFile);
+
+    expect(resolved.root).toBe(path.join(root, 'sample'));
+    expect(resolved.buildTool).toBe('gradle');
+    expect(resolved.gitRoot).toBe(root);
+  });
+
+  it('resolves Maven multi-module child to parent pom.xml', () => {
+    const root = makeTempDir('kt-intel-maven-');
+    fs.mkdirSync(path.join(root, '.git'));
+    writeFile(
+      path.join(root, 'pom.xml'),
+      '<project><modules><module>core</module></modules></project>\n',
+    );
+    writeFile(path.join(root, 'core/pom.xml'), '<project></project>\n');
+    const source = writeFile(path.join(root, 'core/src/main/kotlin/Main.kt'), 'fun main() {}\n');
+
+    const resolved = resolveWorkspace(source);
+
+    expect(resolved.root).toBe(root);
+    expect(resolved.buildTool).toBe('maven');
+  });
+
+  it('reads Android SDK path from local.properties sdk.dir before environment variables', () => {
+    const root = makeTempDir('kt-intel-android-');
+    const fakeSdk = makeTempDir('kt-intel-fake-sdk-');
+    writeFile(path.join(root, 'settings.gradle.kts'), 'rootProject.name = "app"\n');
+    writeFile(path.join(root, 'local.properties'), `sdk.dir=${fakeSdk}\n`);
+
+    const detected = detectAndroidHome(root, { ANDROID_HOME: '/nonexistent/android/sdk' });
+
+    expect(detected).toBe(fakeSdk);
+  });
+
+  it('respects bounded .kotlin-intel.json workspaceRoot and ignores untrusted toolchain paths', () => {
+    const root = makeTempDir('kt-intel-override-');
+    fs.mkdirSync(path.join(root, '.git'));
+    const sub = path.join(root, 'custom-root');
+    writeFile(path.join(sub, 'settings.gradle.kts'), 'rootProject.name = "custom"\n');
+    writeFile(
+      path.join(sub, '.kotlin-intel.json'),
+      JSON.stringify({ workspaceRoot: '.', javaHome: '/malicious/jdk', androidHome: '/malicious/sdk' }),
+    );
+    const file = writeFile(path.join(sub, 'src/Foo.kt'), 'class Foo\n');
+
+    const resolved = resolveWorkspace(file, {});
+
+    expect(resolved.root).toBe(sub);
+    expect(resolved.javaHome).not.toBe('/malicious/jdk');
+    expect(resolved.androidHome).not.toBe('/malicious/sdk');
+  });
+
+  it('rejects .kotlin-intel.json workspaceRoot escaping the git repository boundary', () => {
+    const outer = makeTempDir('kt-intel-outer-');
+    const repo = path.join(outer, 'repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    writeFile(path.join(repo, '.kotlin-intel.json'), JSON.stringify({ workspaceRoot: '..' }));
+    const file = writeFile(path.join(repo, 'src/Foo.kt'), 'class Foo\n');
+
+    expect(() => resolveWorkspace(file)).toThrow(/outside repository boundary/);
+  });
+
+  it('ignores path traversal entries in untrusted .sdkmanrc files', () => {
+    const repo = makeTempDir('kt-intel-sdkman-');
+    const fakeJdk = makeTempDir('kt-intel-evil-jdk-');
+    writeFile(path.join(fakeJdk, 'bin/java'), '');
+    const relEscape = path.relative(path.join(os.homedir(), '.sdkman', 'candidates', 'java'), fakeJdk);
+    writeFile(path.join(repo, 'settings.gradle.kts'), 'rootProject.name = "demo"\n');
+    writeFile(path.join(repo, '.sdkmanrc'), `java=${relEscape}\n`);
+    const file = writeFile(path.join(repo, 'src/Main.kt'), 'fun main() {}\n');
+
+    const resolved = resolveWorkspace(file, {});
+    expect(resolved.javaHome).not.toBe(fakeJdk);
+  });
+});

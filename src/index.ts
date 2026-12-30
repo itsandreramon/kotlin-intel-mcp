@@ -1,0 +1,25 @@
+export type * from './engine/types.js';
+export { loadBrokerConfig, type BrokerConfig } from './broker/config.js';
+export { WorkspacePool, type EngineFactory } from './broker/pool.js';
+export { KotlinLspEngine } from './engine/kotlin-lsp/engine.js';
+export {
+  buildSpawnSpec,
+  resolveKotlinLspBinary,
+  type ResolvedLspBinary,
+  type SpawnSpec,
+} from './engine/kotlin-lsp/binary.js';
+export { ensureKotlinLspInstalled } from './engine/kotlin-lsp/installer.js';
+export {
+  detectAndroidHome,
+  detectJavaHome,
+  resolveWorkspace,
+  type BuildToolKind,
+  type ResolvedWorkspace,
+} from './workspace/resolver.js';
+export {
+  findSymbolColumnOnLine,
+  resolveFilePosition,
+  type PositionInput,
+} from './workspace/position.js';
+export { createKotlinIntelMcpServer, startMcpStdioServer } from './mcp/server.js';
+export { PACKAGE_VERSION } from './version.js';
