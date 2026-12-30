@@ -24,7 +24,7 @@ JetBrains' [`kotlin-lsp`](https://github.com/Kotlin/kotlin-lsp) is the engine un
 | **Multi-repo routing** | Caller must pick root & manage per-repo connections | Single global server; auto-detects outer Gradle/Maven/Bazel root (`includeBuild` vs standalone `sample/`), LRU pool bounds RAM |
 | **Android / JDK setup** | Relies on caller's shell environment | Auto-detects JDK (`.sdkmanrc`, `gradle-daemon-jvm.properties`, `JAVA_HOME`) & Android SDK (`local.properties` `sdk.dir`, `ANDROID_HOME`) |
 | **Cold import & indexing race** | `workspaceImportState: FINISHED` fires before `Indexing` ends — pulling diagnostics too early silently returns `[]` | Gates readiness on **both** import and `Indexing` `$/progress` + streams MCP `notifications/progress` so clients don't time out |
-| **Agent disk edits** | Expects editor buffer `didOpen`/`didChange` notifications | Auto-syncs disk changes (`mtime` + SHA-1) before every query (~20–80ms warm) |
+| **Agent disk edits** | Expects editor buffer `didOpen`/`didChange` notifications | Auto-syncs disk changes (`mtime` + SHA-256) before every query (~20–80ms warm) |
 | **Position accuracy for LLMs** | 0-based `{ line, character }` — LLMs frequently miss columns by ±1–3 | 1-based positions + optional **`symbol` auto-snapping** (no column counting) |
 | **Output size & signal** | Verbose LSP JSON (`data.psi`, raw URIs, library symbols mixed in) | Compact relative-path text with source line previews, project symbols sorted ahead of JARs |
 | **Library decompilation** | Custom undocumented `executeCommand("decompile")` | First-class `kotlin_decompile` tool for `jar://` / `jrt://` URIs |
@@ -38,7 +38,7 @@ JetBrains' [`kotlin-lsp`](https://github.com/Kotlin/kotlin-lsp) is the engine un
    ```bash
    brew install JetBrains/utils/kotlin-lsp
    ```
-   *(Or run `npx -y kotlin-intel-mcp setup` to auto-download and SHA-256-verify the official JetBrains standalone archive into `~/.cache/kotlin-intel-mcp/kotlin-lsp/`.)*
+   *(Or run `npx -y kotlin-intel-mcp setup` to install the pinned `kotlin-lsp` release verified against embedded per-platform SHA-256 checksums into `~/.cache/kotlin-intel-mcp/kotlin-lsp/`. Pass `--update` to explicitly pull a newer verified JetBrains release.)*
 
 ## Agent MCP Configuration
 
@@ -139,4 +139,4 @@ Optional per-repo workspace-root override at `<repo>/.kotlin-intel.json` (strict
 }
 ```
 
-See [PLAN.md](PLAN.md) for the full architecture and [docs/kotlin-lsp-probe.md](docs/kotlin-lsp-probe.md) for verified JVM, KMP, and Android probe findings.
+See [SECURITY.md](SECURITY.md) for the security model, supply-chain guarantees (`npm-shrinkwrap.json`, pinned `kotlin-lsp` SHA-256 checksums, OIDC publishing), and trust boundaries. See [PLAN.md](PLAN.md) for the full architecture and [docs/kotlin-lsp-probe.md](docs/kotlin-lsp-probe.md) for verified JVM, KMP, and Android probe findings.

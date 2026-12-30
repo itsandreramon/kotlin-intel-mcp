@@ -30,8 +30,10 @@
   },
   "files": [
     "dist",
+    "npm-shrinkwrap.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "SECURITY.md"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -42,15 +44,16 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "npm run typecheck && npm run build && npm test"
+    "verify:lockfile": "node scripts/verify-lockfile.mjs",
+    "prepublishOnly": "npm run verify:lockfile && npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.3",
-    "zod": "^4.6.7"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2"
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
   }
 }

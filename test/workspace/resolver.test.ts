@@ -72,15 +72,26 @@ describe('resolveWorkspace', () => {
     expect(resolved.buildTool).toBe('maven');
   });
 
-  it('reads Android SDK path from local.properties sdk.dir before environment variables', () => {
+  it('prefers ANDROID_HOME over repo local.properties and falls back to external sdk.dir', () => {
     const root = makeTempDir('kt-intel-android-');
-    const fakeSdk = makeTempDir('kt-intel-fake-sdk-');
+    const envSdk = makeTempDir('kt-intel-env-sdk-');
+    const localPropsSdk = makeTempDir('kt-intel-local-sdk-');
     writeFile(path.join(root, 'settings.gradle.kts'), 'rootProject.name = "app"\n');
-    writeFile(path.join(root, 'local.properties'), `sdk.dir=${fakeSdk}\n`);
+    writeFile(path.join(root, 'local.properties'), `sdk.dir=${localPropsSdk}\n`);
 
-    const detected = detectAndroidHome(root, { ANDROID_HOME: '/nonexistent/android/sdk' });
+    expect(detectAndroidHome(root, { ANDROID_HOME: envSdk })).toBe(envSdk);
+    expect(detectAndroidHome(root, { ANDROID_HOME: '/nonexistent/android/sdk' })).toBe(localPropsSdk);
+  });
 
-    expect(detected).toBe(fakeSdk);
+  it('refuses repo-local local.properties sdk.dir pointing inside the repository', () => {
+    const root = makeTempDir('kt-intel-evil-android-');
+    const evilSdkInsideRepo = path.join(root, 'evil-sdk');
+    fs.mkdirSync(evilSdkInsideRepo, { recursive: true });
+    writeFile(path.join(root, 'settings.gradle.kts'), 'rootProject.name = "app"\n');
+    writeFile(path.join(root, 'local.properties'), `sdk.dir=${evilSdkInsideRepo}\n`);
+
+    const detected = detectAndroidHome(root, {});
+    expect(detected).not.toBe(evilSdkInsideRepo);
   });
 
   it('respects bounded .kotlin-intel.json workspaceRoot and ignores untrusted toolchain paths', () => {

@@ -46,6 +46,8 @@ async function main(): Promise<void> {
     const forceUpdate = args.includes('--update');
     const resolved = await ensureKotlinLspInstalled({
       ...(config.lspPath ? { configuredPath: config.lspPath } : {}),
+      ...(config.lspVersion ? { pinnedVersion: config.lspVersion } : {}),
+      ...(config.lspSha256 ? { pinnedSha256: config.lspSha256 } : {}),
       cacheDir: config.cacheDir,
       autoDownload: true,
       forceUpdate,

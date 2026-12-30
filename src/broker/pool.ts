@@ -168,6 +168,8 @@ export class WorkspacePool {
     if (!this.cachedBinary) {
       this.cachedBinary = await ensureKotlinLspInstalled({
         ...(this.config.lspPath ? { configuredPath: this.config.lspPath } : {}),
+        ...(this.config.lspVersion ? { pinnedVersion: this.config.lspVersion } : {}),
+        ...(this.config.lspSha256 ? { pinnedSha256: this.config.lspSha256 } : {}),
         cacheDir: this.config.cacheDir,
         autoDownload: this.config.autoDownload,
       });

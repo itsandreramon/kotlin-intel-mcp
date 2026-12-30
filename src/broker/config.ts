@@ -4,6 +4,8 @@ import * as path from 'node:path';
 
 export interface BrokerConfig {
   readonly lspPath?: string;
+  readonly lspVersion?: string;
+  readonly lspSha256?: string;
   readonly preferRouter: boolean;
   readonly autoDownload: boolean;
   readonly maxActiveWorkspaces: number;
@@ -18,6 +20,8 @@ export interface BrokerConfig {
 
 interface RawConfigFile {
   lspPath?: unknown;
+  lspVersion?: unknown;
+  lspSha256?: unknown;
   preferRouter?: unknown;
   autoDownload?: unknown;
   maxActiveWorkspaces?: unknown;
@@ -56,9 +60,19 @@ export function loadBrokerConfig(
     overrides.lspPath ??
     nonEmptyString(env['KOTLIN_INTEL_LSP_PATH']) ??
     nonEmptyString(fileConfig.lspPath);
+  const lspVersion =
+    overrides.lspVersion ??
+    nonEmptyString(env['KOTLIN_INTEL_LSP_VERSION']) ??
+    nonEmptyString(fileConfig.lspVersion);
+  const lspSha256 =
+    overrides.lspSha256 ??
+    nonEmptyString(env['KOTLIN_INTEL_LSP_SHA256']) ??
+    nonEmptyString(fileConfig.lspSha256);
 
   const base: BrokerConfig = {
     ...(lspPath !== undefined ? { lspPath } : {}),
+    ...(lspVersion !== undefined ? { lspVersion } : {}),
+    ...(lspSha256 !== undefined ? { lspSha256 } : {}),
     preferRouter:
       overrides.preferRouter ??
       parseBooleanEnv(env['KOTLIN_INTEL_PREFER_ROUTER']) ??

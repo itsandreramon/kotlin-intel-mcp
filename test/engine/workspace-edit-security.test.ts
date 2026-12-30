@@ -10,8 +10,15 @@ import {
   isSafeCacheDirToDelete,
 } from '../../src/engine/kotlin-lsp/engine.js';
 import {
+  ALLOWED_GITHUB_API_HOSTS,
+  ALLOWED_JETBRAINS_DOWNLOAD_HOSTS,
+  PINNED_KOTLIN_LSP_SHA256,
+  PINNED_KOTLIN_LSP_VERSION,
+  assertAllowedDownloadUrl,
   assertNoEscapingSymlinks,
   assertSafeArchiveEntries,
+  assertSafeTarVerboseListing,
+  getPinnedSha256,
 } from '../../src/engine/kotlin-lsp/installer.js';
 
 const tempDirs: string[] = [];
@@ -65,6 +72,31 @@ describe('workspace edit boundary & archive security guards', () => {
     expect(() => assertWithinWorkspace(linkInside, workspace)).toThrow(/outside workspace root/);
   });
 
+  it('refuses to edit symlinks even when the target is inside workspaceRoot', () => {
+    const workspace = makeTempDir('kt-sec-ws-int-sym-');
+    const realFile = path.join(workspace, 'Real.kt');
+    fs.writeFileSync(realFile, 'val old = 1\n', 'utf8');
+    const linkFile = path.join(workspace, 'Link.kt');
+    fs.symlinkSync(realFile, linkFile);
+
+    expect(() =>
+      applyWorkspaceEditToDisk(
+        {
+          changes: {
+            [pathToFileURL(linkFile).href]: [
+              {
+                range: { start: { line: 0, character: 4 }, end: { line: 0, character: 7 } },
+                newText: 'new',
+              },
+            ],
+          },
+        },
+        workspace,
+      ),
+    ).toThrow(/non-regular file or symlink/);
+    expect(fs.readFileSync(realFile, 'utf8')).toBe('val old = 1\n');
+  });
+
   it('applies valid edits atomically inside workspaceRoot', () => {
     const workspace = makeTempDir('kt-sec-ok-');
     const insideFile = path.join(workspace, 'Main.kt');
@@ -107,6 +139,92 @@ describe('workspace edit boundary & archive security guards', () => {
     fs.symlinkSync(path.join(outsideDir, 'target.txt'), path.join(unpackDir, 'evil-link'));
 
     expect(() => assertNoEscapingSymlinks(unpackDir)).toThrow(/Unsafe symlink/);
+  });
+
+  it('rejects escaping links and special files in tar verbose listings before extraction', () => {
+    expect(() =>
+      assertSafeTarVerboseListing(
+        [
+          'drwxr-xr-x 0/0 0 2026-01-01 00:00 kotlin-server/bin/',
+          '-rwxr-xr-x 0/0 123 2026-01-01 00:00 kotlin-server/bin/intellij-server',
+          'lrwxr-xr-x 0/0 0 2026-01-01 00:00 kotlin-server/lib/libfoo.so -> libfoo.so.1',
+        ],
+        '/tmp/unpack',
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSafeTarVerboseListing(
+        ['lrwxr-xr-x 0/0 0 2026-01-01 00:00 kotlin-server/evil -> ../../../etc/passwd'],
+        '/tmp/unpack',
+      ),
+    ).toThrow(/Unsafe escaping link/);
+
+    expect(() =>
+      assertSafeTarVerboseListing(
+        ['lrwxr-xr-x 0/0 0 2026-01-01 00:00 kotlin-server/evil -> /etc/passwd'],
+        '/tmp/unpack',
+      ),
+    ).toThrow(/Unsafe absolute link target/);
+
+    expect(() =>
+      assertSafeTarVerboseListing(
+        ['crw-r--r-- 0/0 1,3 2026-01-01 00:00 kotlin-server/null'],
+        '/tmp/unpack',
+      ),
+    ).toThrow(/Unsafe special file/);
+  });
+
+  it('enforces HTTPS and strict host allowlist on installer download URLs', () => {
+    expect(() =>
+      assertAllowedDownloadUrl(
+        'https://download.jetbrains.com/language-server/kotlin-server/271.6135.0/kotlin-server-271.6135.0-aarch64.sit',
+        ALLOWED_JETBRAINS_DOWNLOAD_HOSTS,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertAllowedDownloadUrl(
+        'https://download-cdn.jetbrains.com/file.sit',
+        ALLOWED_JETBRAINS_DOWNLOAD_HOSTS,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertAllowedDownloadUrl(
+        'https://api.github.com/repos/Kotlin/kotlin-lsp/releases/latest',
+        ALLOWED_GITHUB_API_HOSTS,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      assertAllowedDownloadUrl('http://download.jetbrains.com/file.sit', ALLOWED_JETBRAINS_DOWNLOAD_HOSTS),
+    ).toThrow(/non-HTTPS/);
+    expect(() =>
+      assertAllowedDownloadUrl('https://evil.example/file.sit', ALLOWED_JETBRAINS_DOWNLOAD_HOSTS),
+    ).toThrow(/untrusted host/);
+    expect(() =>
+      assertAllowedDownloadUrl(
+        'https://user:pass@download.jetbrains.com/file.sit',
+        ALLOWED_JETBRAINS_DOWNLOAD_HOSTS,
+      ),
+    ).toThrow(/embedded credentials/);
+  });
+
+  it('pins SHA-256 checksums for all supported platforms of the default kotlin-lsp release', () => {
+    const platforms = [
+      ['darwin', 'arm64'],
+      ['darwin', 'x64'],
+      ['linux', 'arm64'],
+      ['linux', 'x64'],
+      ['win32', 'arm64'],
+      ['win32', 'x64'],
+    ] as const;
+
+    for (const [platform, arch] of platforms) {
+      const sha = getPinnedSha256(PINNED_KOTLIN_LSP_VERSION, platform, arch);
+      expect(sha).toMatch(/^[0-9a-f]{64}$/);
+      expect(PINNED_KOTLIN_LSP_SHA256[`${platform}/${arch}`]).toBe(sha);
+    }
+    expect(getPinnedSha256('999.0.0', 'darwin', 'arm64')).toBeUndefined();
   });
 
   it('only allows decompiling library archive URI schemes', () => {

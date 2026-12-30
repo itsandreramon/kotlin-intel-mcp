@@ -15,11 +15,48 @@ export interface InstallProgress {
   readonly message: string;
 }
 
+/**
+ * Known-good JetBrains `kotlin-lsp` release used for automatic installation, paired with
+ * hardcoded per-platform SHA-256 checksums verified against JetBrains official `.sha256` files.
+ */
+export const PINNED_KOTLIN_LSP_VERSION = '271.6135.0';
+
+export const PINNED_KOTLIN_LSP_SHA256: Readonly<Record<string, string>> = {
+  'darwin/arm64': '12292300886d9c796b7fa85aebf9d20ad48817777f5e236c287f0a3bb092cb9e',
+  'darwin/x64': 'cce783ac0fc597393cbe50b5fc932be447ce08416f7e128ab966d55b3bf9cc5f',
+  'linux/arm64': '275753f169c46c596d09caae44858077b625a57e164ddea5273441b7fd783353',
+  'linux/x64': 'e0407b58bd94622dad6ceb8752cb146b970fdaa12ee6ea8d34d36a1b1f9fd08d',
+  'win32/arm64': '22b2c3b8dd9138a012c5ffdf252f8d867dd0e08d4e3c9b36f04f2a5a7be13f9b',
+  'win32/x64': '2f64aa45b87fc5defde63ca67c1bd63eda582a4b2c352f39901201ebc6316e0f',
+};
+
+export const ALLOWED_GITHUB_API_HOSTS = ['api.github.com'] as const;
+export const ALLOWED_JETBRAINS_DOWNLOAD_HOSTS = [
+  'download.jetbrains.com',
+  'download-cdn.jetbrains.com',
+] as const;
+
+const METADATA_TIMEOUT_MS = 30_000;
+const ARCHIVE_TIMEOUT_MS = 300_000;
+const MAX_METADATA_BYTES = 1024 * 1024; // 1 MiB
+const MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024; // 1 GiB
+
+export function getPinnedSha256(
+  version: string,
+  platform: NodeJS.Platform,
+  arch: string,
+): string | undefined {
+  if (version !== PINNED_KOTLIN_LSP_VERSION) return undefined;
+  return PINNED_KOTLIN_LSP_SHA256[`${platform}/${arch}`];
+}
+
 export async function ensureKotlinLspInstalled(options: {
   readonly configuredPath?: string;
   readonly cacheDir: string;
   readonly autoDownload: boolean;
   readonly forceUpdate?: boolean;
+  readonly pinnedVersion?: string;
+  readonly pinnedSha256?: string;
   readonly onProgress?: (progress: InstallProgress) => void;
 }): Promise<ResolvedLspBinary> {
   if (!options.forceUpdate) {
@@ -37,12 +74,28 @@ export async function ensureKotlinLspInstalled(options: {
     );
   }
 
-  options.onProgress?.({
-    stage: 'checking',
-    message: 'Querying latest Kotlin/kotlin-lsp release metadata',
-  });
+  let version: string;
+  if (options.pinnedVersion) {
+    assertValidVersion(options.pinnedVersion);
+    version = options.pinnedVersion;
+    options.onProgress?.({
+      stage: 'checking',
+      message: `Using configured kotlin-lsp version ${version}`,
+    });
+  } else if (options.forceUpdate) {
+    options.onProgress?.({
+      stage: 'checking',
+      message: 'Querying latest Kotlin/kotlin-lsp release metadata',
+    });
+    version = await fetchLatestReleaseVersion();
+  } else {
+    version = PINNED_KOTLIN_LSP_VERSION;
+    options.onProgress?.({
+      stage: 'checking',
+      message: `Using pinned kotlin-lsp version ${version}`,
+    });
+  }
 
-  const version = await fetchLatestReleaseVersion();
   const targetDir = path.join(options.cacheDir, 'kotlin-lsp', version);
   const exeName = process.platform === 'win32' ? 'intellij-server.exe' : 'intellij-server';
   const expectedLauncher = path.join(targetDir, 'bin', exeName);
@@ -56,6 +109,8 @@ export async function ensureKotlinLspInstalled(options: {
   }
 
   const asset = resolvePlatformArchive(version, process.platform, process.arch);
+  const hardcodedSha =
+    options.pinnedSha256 ?? getPinnedSha256(version, process.platform, process.arch);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kotlin-lsp-install-'));
 
   try {
@@ -65,18 +120,19 @@ export async function ensureKotlinLspInstalled(options: {
       message: `Downloading ${asset.url}`,
     });
 
-    const [archiveBytes, expectedSha256] = await Promise.all([
-      downloadBytes(asset.url),
-      downloadText(asset.sha256Url),
-    ]);
+    const [archiveBytes, expectedSha256] = hardcodedSha
+      ? [await downloadBytes(asset.url), hardcodedSha]
+      : await Promise.all([downloadBytes(asset.url), downloadText(asset.sha256Url)]);
 
     options.onProgress?.({
       stage: 'verifying',
-      message: 'Verifying SHA-256 checksum',
+      message: hardcodedSha
+        ? 'Verifying against pinned SHA-256 checksum'
+        : 'Verifying against JetBrains SHA-256 checksum',
     });
     verifySha256(archiveBytes, expectedSha256, asset.fileName);
 
-    fs.writeFileSync(archiveFile, archiveBytes);
+    fs.writeFileSync(archiveFile, archiveBytes, { mode: 0o600 });
 
     options.onProgress?.({
       stage: 'extracting',
@@ -84,11 +140,11 @@ export async function ensureKotlinLspInstalled(options: {
     });
 
     const unpackDir = path.join(tmpDir, 'unpacked');
-    fs.mkdirSync(unpackDir, { recursive: true });
+    fs.mkdirSync(unpackDir, { recursive: true, mode: 0o700 });
     extractArchive(archiveFile, unpackDir, asset.kind);
 
     const extractedRoot = locateExtractedServerRoot(unpackDir, exeName);
-    fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+    fs.mkdirSync(path.dirname(targetDir), { recursive: true, mode: 0o700 });
     fs.rmSync(targetDir, { recursive: true, force: true });
     fs.renameSync(extractedRoot, targetDir);
 
@@ -101,7 +157,9 @@ export async function ensureKotlinLspInstalled(options: {
       cacheDir: options.cacheDir,
     });
     if (!resolved) {
-      throw new Error(`Extracted kotlin-lsp ${version}, but launcher not found at ${expectedLauncher}`);
+      throw new Error(
+        `Extracted kotlin-lsp ${version}, but launcher not found at ${expectedLauncher}`,
+      );
     }
 
     options.onProgress?.({
@@ -124,6 +182,7 @@ export function resolvePlatformArchive(
   readonly sha256Url: string;
   readonly kind: 'zip' | 'tar.gz';
 } {
+  assertValidVersion(version);
   const base = `https://download.jetbrains.com/language-server/kotlin-server/${version}`;
   let fileName: string;
   let kind: 'zip' | 'tar.gz' = 'zip';
@@ -158,11 +217,15 @@ export function resolvePlatformArchive(
   };
 }
 
-const METADATA_TIMEOUT_MS = 30_000;
-const ARCHIVE_TIMEOUT_MS = 300_000;
+function assertValidVersion(version: string): void {
+  if (!/^\d+\.\d+\.\d+$/.test(version.trim())) {
+    throw new Error(`Invalid kotlin-lsp version format: '${version}' (expected X.Y.Z)`);
+  }
+}
 
 async function fetchLatestReleaseVersion(): Promise<string> {
-  const response = await fetch('https://api.github.com/repos/Kotlin/kotlin-lsp/releases/latest', {
+  const url = 'https://api.github.com/repos/Kotlin/kotlin-lsp/releases/latest';
+  const response = await fetch(url, {
     headers: {
       Accept: 'application/vnd.github+json',
       'User-Agent': 'kotlin-intel-mcp',
@@ -172,8 +235,9 @@ async function fetchLatestReleaseVersion(): Promise<string> {
   if (!response.ok) {
     throw new Error(`Failed to fetch latest kotlin-lsp release (HTTP ${response.status})`);
   }
-  assertHttpsUrl(response.url);
-  const data = (await response.json()) as GithubReleaseResponse;
+  assertAllowedDownloadUrl(response.url || url, ALLOWED_GITHUB_API_HOSTS);
+  const body = await readResponseBounded(response, MAX_METADATA_BYTES, url);
+  const data = JSON.parse(body.toString('utf8')) as GithubReleaseResponse;
   const raw = data.tag_name || data.name || '';
   const match = /(?:^|\/)v?(\d+\.\d+\.\d+)$/.exec(raw.trim());
   if (!match?.[1]) {
@@ -183,6 +247,7 @@ async function fetchLatestReleaseVersion(): Promise<string> {
 }
 
 async function downloadBytes(url: string): Promise<Buffer> {
+  assertAllowedDownloadUrl(url, ALLOWED_JETBRAINS_DOWNLOAD_HOSTS);
   const response = await fetch(url, {
     headers: { 'User-Agent': 'kotlin-intel-mcp' },
     signal: AbortSignal.timeout(ARCHIVE_TIMEOUT_MS),
@@ -190,11 +255,12 @@ async function downloadBytes(url: string): Promise<Buffer> {
   if (!response.ok) {
     throw new Error(`Failed to download ${url} (HTTP ${response.status})`);
   }
-  assertHttpsUrl(response.url);
-  return Buffer.from(await response.arrayBuffer());
+  assertAllowedDownloadUrl(response.url || url, ALLOWED_JETBRAINS_DOWNLOAD_HOSTS);
+  return readResponseBounded(response, MAX_ARCHIVE_BYTES, url);
 }
 
 async function downloadText(url: string): Promise<string> {
+  assertAllowedDownloadUrl(url, ALLOWED_JETBRAINS_DOWNLOAD_HOSTS);
   const response = await fetch(url, {
     headers: { 'User-Agent': 'kotlin-intel-mcp' },
     signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
@@ -202,13 +268,77 @@ async function downloadText(url: string): Promise<string> {
   if (!response.ok) {
     throw new Error(`Failed to download checksum ${url} (HTTP ${response.status})`);
   }
-  assertHttpsUrl(response.url);
-  return response.text();
+  assertAllowedDownloadUrl(response.url || url, ALLOWED_JETBRAINS_DOWNLOAD_HOSTS);
+  const bytes = await readResponseBounded(response, MAX_METADATA_BYTES, url);
+  return bytes.toString('utf8');
 }
 
-function assertHttpsUrl(url: string): void {
-  if (url && !url.startsWith('https://')) {
-    throw new Error(`Refusing non-HTTPS download URL: ${url}`);
+async function readResponseBounded(
+  response: Response,
+  maxBytes: number,
+  label: string,
+): Promise<Buffer> {
+  const declaredLength = response.headers.get('content-length');
+  if (declaredLength !== null) {
+    const parsedLength = Number.parseInt(declaredLength, 10);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      throw new Error(
+        `Refusing download ${label}: declared size ${parsedLength} exceeds limit of ${maxBytes} bytes`,
+      );
+    }
+  }
+
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`Download ${label} exceeded size limit of ${maxBytes} bytes`);
+    }
+    return buf;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`Download ${label} exceeded size limit of ${maxBytes} bytes`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
+export function assertAllowedDownloadUrl(
+  rawUrl: string,
+  allowedHosts: readonly string[],
+): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Refusing malformed download URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`Refusing non-HTTPS download URL: ${rawUrl}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`Refusing download URL with embedded credentials: ${rawUrl}`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!allowedHosts.includes(host)) {
+    throw new Error(
+      `Refusing download URL from untrusted host '${host}' (allowed: ${allowedHosts.join(', ')})`,
+    );
   }
 }
 
@@ -219,9 +349,7 @@ export function verifySha256(bytes: Buffer, expectedText: string, fileName: stri
   }
   const actual = crypto.createHash('sha256').update(bytes).digest('hex');
   if (!crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))) {
-    throw new Error(
-      `SHA-256 mismatch for ${fileName}: expected ${expected}, got ${actual}`,
-    );
+    throw new Error(`SHA-256 mismatch for ${fileName}: expected ${expected}, got ${actual}`);
   }
 }
 
@@ -232,6 +360,10 @@ function extractArchive(archiveFile: string, destDir: string, kind: 'zip' | 'tar
       .split(/\r?\n/)
       .filter(Boolean);
     assertSafeArchiveEntries(entries, canonicalDest);
+    const verboseListing = execFileSync('tar', ['-tvzf', archiveFile], { encoding: 'utf8' })
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assertSafeTarVerboseListing(verboseListing, canonicalDest);
     execFileSync('tar', ['-xzf', archiveFile, '-C', destDir], { stdio: 'pipe' });
   } else {
     const entries = execFileSync('unzip', ['-Z1', archiveFile], { encoding: 'utf8' })
@@ -241,6 +373,46 @@ function extractArchive(archiveFile: string, destDir: string, kind: 'zip' | 'tar
     execFileSync('unzip', ['-q', archiveFile, '-d', destDir], { stdio: 'pipe' });
   }
   assertNoEscapingSymlinks(canonicalDest);
+}
+
+/**
+ * Inspects `tar -tvzf` output BEFORE extraction so crafted archives cannot create a symlink
+ * pointing outside `destDir` (or a device/FIFO node) and write through it during extraction.
+ */
+export function assertSafeTarVerboseListing(
+  lines: readonly string[],
+  destDir: string,
+): void {
+  const resolvedDest = path.resolve(destDir);
+  for (const line of lines) {
+    const modeChar = line[0];
+    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
+      throw new Error(`Unsafe special file in tar archive: ${line}`);
+    }
+    if (modeChar === 'l' || modeChar === 'h') {
+      const arrowMatch = /\s+(\S+)\s+->\s+(.+)$/.exec(line);
+      const hardlinkMatch = /\s+(\S+)\s+link to\s+(.+)$/.exec(line);
+      const match = arrowMatch ?? hardlinkMatch;
+      if (!match?.[1] || !match[2]) {
+        throw new Error(`Unparseable link entry in tar archive: ${line}`);
+      }
+      const entryPath = match[1];
+      const linkTarget = match[2].trim();
+      if (path.isAbsolute(linkTarget)) {
+        throw new Error(
+          `Unsafe absolute link target in tar archive: ${entryPath} -> ${linkTarget}`,
+        );
+      }
+      const entryDir = path.dirname(path.resolve(resolvedDest, entryPath));
+      const resolvedTarget = path.resolve(entryDir, linkTarget);
+      const rel = path.relative(resolvedDest, resolvedTarget);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(
+          `Unsafe escaping link in tar archive: ${entryPath} -> ${linkTarget}`,
+        );
+      }
+    }
+  }
 }
 
 export function assertNoEscapingSymlinks(rootDir: string): void {
@@ -261,7 +433,9 @@ export function assertNoEscapingSymlinks(rootDir: string): void {
         })();
         const rel = path.relative(canonicalRoot, canonicalResolved);
         if (rel.startsWith('..') || path.isAbsolute(rel)) {
-          throw new Error(`Unsafe symlink in archive pointing outside destination: ${entry.name} -> ${linkTarget}`);
+          throw new Error(
+            `Unsafe symlink in archive pointing outside destination: ${entry.name} -> ${linkTarget}`,
+          );
         }
       } else if (stat.isDirectory()) {
         walk(full);

@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrokerConfig } from '../../broker/config.js';
+import { PACKAGE_VERSION } from '../../version.js';
 import { LspConnection, JsonRpcResponseError } from '../../lsp/connection.js';
 import {
   DiskDocumentSync,
@@ -289,7 +290,7 @@ export class KotlinLspEngine implements IntelEngine {
       'initialize',
       {
         processId: process.pid,
-        clientInfo: { name: 'kotlin-intel-mcp', version: '0.1.0' },
+        clientInfo: { name: 'kotlin-intel-mcp', version: PACKAGE_VERSION },
         rootUri: workspaceUri,
         rootPath: this.workspaceRoot,
         workspaceFolders: [
@@ -1427,10 +1428,14 @@ function convertDocumentSymbol(
   };
 }
 
+const MAX_PREVIEW_FILE_BYTES = 5 * 1024 * 1024; // 5 MiB
+
 function readLinePreview(uri: string, line1Based: number): string | undefined {
   if (!uri.startsWith('file://') || line1Based < 1) return undefined;
   try {
     const absPath = fileURLToPath(uri);
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile() || stat.size > MAX_PREVIEW_FILE_BYTES) return undefined;
     const lines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
     const line = lines[line1Based - 1];
     return line !== undefined ? line.trim() : undefined;
@@ -1556,11 +1561,16 @@ export function applyWorkspaceEditToDisk(
 ): string[] {
   const editsByUri = collectWorkspaceEditsByUri(edit);
 
-  // Pre-validate every target path is strictly inside `workspaceRoot` before writing any file.
+  // Pre-validate every target path is a regular file strictly inside `workspaceRoot`.
   const validated: Array<{ uri: string; absPath: string; edits: LspTextEdit[] }> = [];
   for (const [uri, edits] of editsByUri) {
     if (!uri.startsWith('file://') || edits.length === 0) continue;
-    const absPath = assertWithinWorkspace(fileURLToPath(uri), workspaceRoot);
+    const rawPath = fileURLToPath(uri);
+    const lstat = fs.lstatSync(rawPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new Error(`Refusing to modify non-regular file or symlink: ${rawPath}`);
+    }
+    const absPath = assertWithinWorkspace(rawPath, workspaceRoot);
     validated.push({ uri, absPath, edits });
   }
 
@@ -1569,11 +1579,12 @@ export function applyWorkspaceEditToDisk(
     const original = fs.readFileSync(absPath, 'utf8');
     const updated = applyTextEdits(original, edits);
     if (updated !== original) {
-      const mode = fs.statSync(absPath).mode;
+      const mode = fs.lstatSync(absPath).mode;
       const suffix = crypto.randomBytes(6).toString('hex');
       const tmpPath = `${absPath}.kt-intel-tmp-${suffix}`;
       try {
         fs.writeFileSync(tmpPath, updated, { encoding: 'utf8', mode, flag: 'wx' });
+        assertWithinWorkspace(absPath, workspaceRoot);
         fs.renameSync(tmpPath, absPath);
       } catch (error) {
         fs.rmSync(tmpPath, { force: true });

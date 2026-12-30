@@ -8,7 +8,11 @@ export {
   type ResolvedLspBinary,
   type SpawnSpec,
 } from './engine/kotlin-lsp/binary.js';
-export { ensureKotlinLspInstalled } from './engine/kotlin-lsp/installer.js';
+export {
+  PINNED_KOTLIN_LSP_SHA256,
+  PINNED_KOTLIN_LSP_VERSION,
+  ensureKotlinLspInstalled,
+} from './engine/kotlin-lsp/installer.js';
 export {
   detectAndroidHome,
   detectJavaHome,

@@ -200,15 +200,21 @@ export function detectAndroidHome(
   workspaceRoot: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const fromLocalProperties = readAndroidSdkFromLocalProperties(workspaceRoot);
-  if (fromLocalProperties && isDirectory(fromLocalProperties)) {
-    return normalizeExistingPath(fromLocalProperties);
-  }
-
   for (const key of ['ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const) {
     const val = env[key]?.trim();
     if (val && isDirectory(val)) {
       return normalizeExistingPath(val);
+    }
+  }
+
+  const fromLocalProperties = readAndroidSdkFromLocalProperties(workspaceRoot);
+  if (fromLocalProperties && isDirectory(fromLocalProperties)) {
+    const canonicalSdk = normalizeExistingPath(fromLocalProperties);
+    const canonicalWorkspace = normalizeExistingPath(workspaceRoot);
+    const relToWorkspace = path.relative(canonicalWorkspace, canonicalSdk);
+    // Security: refuse a repo-local `local.properties` `sdk.dir` pointing inside the repository.
+    if (relToWorkspace.startsWith('..') || path.isAbsolute(relToWorkspace)) {
+      return canonicalSdk;
     }
   }
 

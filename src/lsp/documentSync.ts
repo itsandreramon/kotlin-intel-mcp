@@ -11,7 +11,7 @@ interface OpenDocumentState {
   version: number;
   mtimeMs: number;
   size: number;
-  sha1: string;
+  sha256: string;
 }
 
 export interface SyncedDocument {
@@ -62,7 +62,7 @@ export class DiskDocumentSync {
     }
 
     const content = fs.readFileSync(realPath, 'utf8');
-    const sha1 = hashText(content);
+    const sha256 = hashText(content);
 
     if (!existing) {
       const uri = filePathToUri(realPath);
@@ -74,7 +74,7 @@ export class DiskDocumentSync {
         version: 1,
         mtimeMs: stat.mtimeMs,
         size: stat.size,
-        sha1,
+        sha256,
       };
       this.openDocs.set(realPath, state);
       this.connection.sendNotification('textDocument/didOpen', {
@@ -90,11 +90,11 @@ export class DiskDocumentSync {
 
     existing.mtimeMs = stat.mtimeMs;
     existing.size = stat.size;
-    if (existing.sha1 === sha1) {
+    if (existing.sha256 === sha256) {
       return { path: realPath, uri: existing.uri, version: existing.version, changed: false };
     }
 
-    existing.sha1 = sha1;
+    existing.sha256 = sha256;
     existing.version += 1;
     this.connection.sendNotification('textDocument/didChange', {
       textDocument: {
@@ -224,7 +224,7 @@ export function detectLanguageId(filePath: string): string {
 }
 
 function hashText(text: string): string {
-  return crypto.createHash('sha1').update(text).digest('hex');
+  return crypto.createHash('sha256').update(text).digest('hex');
 }
 
 function scanBuildFileFingerprints(workspaceRoot: string): Map<string, string> {
