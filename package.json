@@ -1,6 +1,6 @@
 {
   "name": "kotlin-intel-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Invisible multi-repo IntelliJ/K2 Kotlin code intelligence MCP server and CLI for coding agents",
   "license": "MIT",
   "author": "itsandreramon",
@@ -38,7 +38,8 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "kotlin-intel-mcp": "dist/cli/main.js"
+    "kotlin-intel-mcp": "dist/cli/main.js",
+    "kti": "dist/cli/main.js"
   },
   "scripts": {
     "build": "tsc",

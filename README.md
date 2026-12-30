@@ -98,22 +98,30 @@ All positions are **1-based** (`line`, optional `column`, optional `symbol` auto
 
 ## CLI Usage
 
-Every tool is also available as a direct CLI command (add `--json` for raw structured output, `--symbol <name>` to avoid counting columns):
+Install globally to use the short **`kti`** command (or run via `npx -y kotlin-intel-mcp`):
 
 ```bash
-kotlin-intel-mcp setup
-kotlin-intel-mcp diagnostics path/to/File.kt --severity warning
-kotlin-intel-mcp hover path/to/File.kt 29 --symbol MyService
-kotlin-intel-mcp definition path/to/File.kt 18 --symbol Problems
-kotlin-intel-mcp decompile path/to/repo "jar:///.../gradle-api.jar!/org/gradle/api/problems/Problems.class"
-kotlin-intel-mcp references path/to/File.kt 39 --symbol computeTotal
-kotlin-intel-mcp symbols path/to/File.kt
-kotlin-intel-mcp symbols path/to/repo MyClassName
-kotlin-intel-mcp actions path/to/File.kt 6 --apply "Replace with dot call"
-kotlin-intel-mcp rename path/to/File.kt 4 welcome --symbol greet --apply
-kotlin-intel-mcp calls path/to/File.kt 70 --symbol computeTotal --direction incoming
-kotlin-intel-mcp status path/to/repo
+npm install -g kotlin-intel-mcp
 ```
+
+Every MCP tool is available as a short CLI subcommand (add `-j` / `--json` for raw structured output, `-s` / `--symbol <name>` to avoid counting columns, and `-a` / `--apply` to apply quick fixes or renames):
+
+```bash
+kti setup [--check | --update]
+kti diag path/to/File.kt --severity warning
+kti hov path/to/File.kt 29 -s MyService
+kti def path/to/File.kt 18 -s Problems
+kti dec path/to/repo "jar:///.../gradle-api.jar!/org/gradle/api/problems/Problems.class"
+kti refs path/to/File.kt 39 -s computeTotal
+kti sym path/to/File.kt
+kti sym path/to/repo MyClassName -l 20
+kti act path/to/File.kt 6 -a "Replace with dot call"
+kti ren path/to/File.kt 4 welcome -s greet -a
+kti calls path/to/File.kt 70 -s computeTotal -d incoming
+kti st path/to/repo
+```
+
+*(Full command names `kotlin-intel-mcp`, `diagnostics`, `hover`, `definition`, `type-definition`, `implementations`, `references`, `symbols`, `actions`, `rename`, `decompile`, and `status` remain supported.)*
 
 ## Configuration
 

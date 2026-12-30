@@ -1,19 +1,20 @@
 {
   "name": "kotlin-intel-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "kotlin-intel-mcp",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.3",
         "zod": "4.6.7"
       },
       "bin": {
-        "kotlin-intel-mcp": "dist/cli/main.js"
+        "kotlin-intel-mcp": "dist/cli/main.js",
+        "kti": "dist/cli/main.js"
       },
       "devDependencies": {
         "@types/node": "26.6.12",

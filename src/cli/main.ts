@@ -23,22 +23,34 @@ import {
 import { startMcpStdioServer } from '../mcp/server.js';
 import { PACKAGE_VERSION } from '../version.js';
 import { resolveFilePosition } from '../workspace/position.js';
+import {
+  hasAnyFlag,
+  positionalArgs,
+  readAnyFlag,
+  resolveCliCommand,
+  type CanonicalCliCommand,
+} from './args.js';
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const command = args[0];
+  const rawCommand = args[0];
+  const command = resolveCliCommand(rawCommand);
 
-  if (!command || command === 'serve') {
+  if (!command) {
+    throw new Error(`Unknown command: ${rawCommand}. Run 'kti --help'.`);
+  }
+
+  if (command === 'serve') {
     await startMcpStdioServer();
     return;
   }
 
-  if (command === '-h' || command === '--help' || command === 'help') {
+  if (command === 'help') {
     printHelp();
     return;
   }
 
-  if (command === '-v' || command === '--version') {
+  if (command === 'version') {
     console.log(PACKAGE_VERSION);
     return;
   }
@@ -92,7 +104,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const jsonMode = args.includes('--json');
+  const jsonMode = hasAnyFlag(args, ['--json', '-j']);
   const pool = new WorkspacePool(config, { enableIdleReaper: false });
 
   try {
@@ -103,18 +115,17 @@ async function main(): Promise<void> {
 }
 
 async function dispatchCliCommand(
-  command: string,
+  command: CanonicalCliCommand,
   rest: string[],
   pool: WorkspacePool,
   jsonMode: boolean,
 ): Promise<void> {
   switch (command) {
-    case 'diagnostics':
-    case 'diag': {
-      const severity = (readFlag(rest, '--severity') ?? 'hint') as DiagnosticSeverity;
+    case 'diagnostics': {
+      const severity = (readAnyFlag(rest, ['--severity']) ?? 'hint') as DiagnosticSeverity;
       const includeRelated = rest.includes('--related');
       const files = positionalArgs(rest, ['--severity']);
-      if (files.length === 0) throw new Error('Usage: kotlin-intel-mcp diagnostics <file...>');
+      if (files.length === 0) throw new Error('Usage: kti diag <file...> [--severity <lvl>]');
       await pool.withEngineForPath(files[0]!, async ({ engine }) => {
         const results = await engine.getDiagnostics(files, {
           minSeverity: severity,
@@ -134,9 +145,8 @@ async function dispatchCliCommand(
       return;
     }
 
-    case 'definition':
-    case 'def': {
-      const pos = parsePositionArgs(rest, 'definition');
+    case 'definition': {
+      const pos = parsePositionArgs(rest, 'def');
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getDefinitions(pos);
         output(jsonMode, result, () =>
@@ -147,7 +157,7 @@ async function dispatchCliCommand(
     }
 
     case 'type-definition': {
-      const pos = parsePositionArgs(rest, 'type-definition');
+      const pos = parsePositionArgs(rest, 'tdef');
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getTypeDefinitions(pos);
         output(jsonMode, result, () =>
@@ -160,9 +170,8 @@ async function dispatchCliCommand(
       return;
     }
 
-    case 'implementations':
-    case 'impl': {
-      const pos = parsePositionArgs(rest, 'implementations');
+    case 'implementations': {
+      const pos = parsePositionArgs(rest, 'impl');
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getImplementations(pos);
         output(jsonMode, result, () =>
@@ -175,10 +184,9 @@ async function dispatchCliCommand(
       return;
     }
 
-    case 'references':
-    case 'refs': {
+    case 'references': {
       const includeDecl = rest.includes('--include-declaration');
-      const pos = parsePositionArgs(rest, 'references');
+      const pos = parsePositionArgs(rest, 'refs');
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getReferences(pos, includeDecl);
         output(jsonMode, result, () =>
@@ -189,11 +197,11 @@ async function dispatchCliCommand(
     }
 
     case 'symbols': {
-      const pos = positionalArgs(rest, ['--limit']);
-      const limit = Number.parseInt(readFlag(rest, '--limit') ?? '50', 10);
+      const pos = positionalArgs(rest, ['--limit', '-l']);
+      const limit = Number.parseInt(readAnyFlag(rest, ['--limit', '-l']) ?? '50', 10);
       const target = pos[0];
       const query = pos[1];
-      if (!target) throw new Error('Usage: kotlin-intel-mcp symbols <file-or-dir> [query]');
+      if (!target) throw new Error('Usage: kti sym <file-or-dir> [query]');
       await pool.withEngineForPath(target, async ({ engine }) => {
         if (query) {
           const result = await engine.searchWorkspaceSymbols(query, limit);
@@ -210,12 +218,12 @@ async function dispatchCliCommand(
     }
 
     case 'actions': {
-      const applyTitle = readFlag(rest, '--apply');
-      const pos = positionalArgs(rest, ['--apply']);
+      const applyTitle = readAnyFlag(rest, ['--apply', '-a']);
+      const pos = positionalArgs(rest, ['--apply', '-a']);
       const filePath = pos[0];
       const rangeToken = pos[1];
       if (!filePath || !rangeToken) {
-        throw new Error('Usage: kotlin-intel-mcp actions <file> <line[-endLine]> [--apply <title>]');
+        throw new Error('Usage: kti act <file> <line[-endLine]> [-a|--apply <title>]');
       }
       const [startStr, endStr] = rangeToken.split('-');
       const startLine = Number.parseInt(startStr ?? '', 10);
@@ -236,15 +244,15 @@ async function dispatchCliCommand(
     }
 
     case 'rename': {
-      const apply = rest.includes('--apply');
-      const symbol = readFlag(rest, '--symbol');
-      const posArgs = positionalArgs(rest, ['--symbol']);
+      const apply = hasAnyFlag(rest, ['--apply', '-a']);
+      const symbol = readAnyFlag(rest, ['--symbol', '-s']);
+      const posArgs = positionalArgs(rest, ['--symbol', '-s']);
       const filePath = posArgs[0];
       const coord = posArgs[1];
       const newName = posArgs[2];
       if (!filePath || !coord || !newName) {
         throw new Error(
-          'Usage: kotlin-intel-mcp rename <file> <line[:col]> <newName> [--symbol <name>] [--apply]',
+          'Usage: kti ren <file> <line[:col]> <newName> [-s|--symbol <name>] [-a|--apply]',
         );
       }
       const pos = resolveCoord(filePath, coord, symbol);
@@ -256,12 +264,12 @@ async function dispatchCliCommand(
     }
 
     case 'decompile': {
-      const maxLines = Number.parseInt(readFlag(rest, '--max-lines') ?? '400', 10);
+      const maxLines = Number.parseInt(readAnyFlag(rest, ['--max-lines']) ?? '400', 10);
       const pos = positionalArgs(rest, ['--max-lines']);
       const workspacePath = pos[0];
       const uri = pos[1];
       if (!workspacePath || !uri) {
-        throw new Error('Usage: kotlin-intel-mcp decompile <workspace-path> <jar-or-jrt-uri>');
+        throw new Error('Usage: kti dec <workspace-path> <jar-or-jrt-uri>');
       }
       await pool.withEngineForPath(workspacePath, async ({ engine }) => {
         const doc = await engine.decompile(uri);
@@ -271,8 +279,10 @@ async function dispatchCliCommand(
     }
 
     case 'calls': {
-      const direction = (readFlag(rest, '--direction') ?? 'incoming') as 'incoming' | 'outgoing';
-      const pos = parsePositionArgs(rest, 'calls', ['--direction']);
+      const direction = (readAnyFlag(rest, ['--direction', '-d']) ?? 'incoming') as
+        | 'incoming'
+        | 'outgoing';
+      const pos = parsePositionArgs(rest, 'calls', ['--direction', '-d']);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getCallHierarchy(pos, direction);
         output(jsonMode, result, () => formatCallHierarchy(result, direction));
@@ -301,7 +311,7 @@ async function dispatchCliCommand(
     }
 
     default:
-      throw new Error(`Unknown command: ${command}. Run 'kotlin-intel-mcp --help'.`);
+      throw new Error(`Unsupported CLI command: ${command}`);
   }
 }
 
@@ -310,14 +320,12 @@ function parsePositionArgs(
   cmdName: string,
   extraFlagsWithValue: readonly string[] = [],
 ): { path: string; line: number; column: number } {
-  const symbol = readFlag(args, '--symbol');
-  const pos = positionalArgs(args, ['--symbol', ...extraFlagsWithValue]);
+  const symbol = readAnyFlag(args, ['--symbol', '-s']);
+  const pos = positionalArgs(args, ['--symbol', '-s', ...extraFlagsWithValue]);
   const filePath = pos[0];
   const coord = pos[1];
   if (!filePath || !coord) {
-    throw new Error(
-      `Usage: kotlin-intel-mcp ${cmdName} <file> <line[:col]> [--symbol <name>]`,
-    );
+    throw new Error(`Usage: kti ${cmdName} <file> <line[:col]> [-s|--symbol <name>]`);
   }
   return resolveCoord(filePath, coord, symbol);
 }
@@ -338,27 +346,6 @@ function resolveCoord(
   });
 }
 
-function readFlag(args: readonly string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index === -1) return undefined;
-  return args[index + 1];
-}
-
-function positionalArgs(args: readonly string[], flagsWithValue: readonly string[]): string[] {
-  const valueFlags = new Set(flagsWithValue);
-  const result: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index]!;
-    if (valueFlags.has(token)) {
-      index += 1;
-      continue;
-    }
-    if (token.startsWith('--')) continue;
-    result.push(token);
-  }
-  return result;
-}
-
 function output(jsonMode: boolean, value: unknown, formatText: () => string): void {
   if (jsonMode) {
     console.log(JSON.stringify(value, null, 2));
@@ -368,28 +355,33 @@ function output(jsonMode: boolean, value: unknown, formatText: () => string): vo
 }
 
 function printHelp(): void {
-  console.log(`kotlin-intel-mcp v${PACKAGE_VERSION} — Invisible multi-repo IntelliJ/K2 Kotlin intelligence
+  console.log(`kti (kotlin-intel-mcp) v${PACKAGE_VERSION} — Invisible multi-repo IntelliJ/K2 Kotlin intelligence
 
 Usage:
-  kotlin-intel-mcp [serve]                                      Start MCP server over stdio
-  kotlin-intel-mcp setup [--check | --update]                   Check, verify, or update kotlin-lsp
-  kotlin-intel-mcp diagnostics <file...> [--severity <lvl>]     Run IntelliJ diagnostics & inspections
-  kotlin-intel-mcp hover <file> <line[:col]> [--symbol <name>]  Get inferred type & KDoc
-  kotlin-intel-mcp definition <file> <line[:col]> [--symbol]    Go to definition
-  kotlin-intel-mcp type-definition <file> <line[:col]>          Go to type definition
-  kotlin-intel-mcp implementations <file> <line[:col]>          Find implementations / overrides
-  kotlin-intel-mcp references <file> <line[:col]>               Find semantic usages
-  kotlin-intel-mcp symbols <file-or-dir> [query]                File outline or workspace symbol search
-  kotlin-intel-mcp actions <file> <line[-end]> [--apply <t>]    List or apply IntelliJ quick fixes
-  kotlin-intel-mcp rename <file> <line[:col]> <new> [--apply]   Semantic rename (dry-run by default)
-  kotlin-intel-mcp decompile <workspace> <jar-or-jrt-uri>       Decompile library class via IntelliJ
-  kotlin-intel-mcp calls <file> <line[:col]> [--direction]      Inspect call hierarchy
-  kotlin-intel-mcp status [path]                                Show workspace import/index status
-  kotlin-intel-mcp reload [path]                                Trigger Gradle/Maven workspace reload
+  kti [serve]                                             Start MCP server over stdio
+  kti setup [--check | --update]                          Check, verify, or update kotlin-lsp
+  kti diag|diagnostics <file...> [--severity <lvl>]       Run IntelliJ diagnostics & inspections
+  kti hov|hover <file> <line[:col]> [-s <name>]           Get inferred type & KDoc
+  kti def|definition <file> <line[:col]> [-s <name>]      Go to definition
+  kti tdef|type-definition <file> <line[:col]>            Go to type definition
+  kti impl|implementations <file> <line[:col]>            Find implementations / overrides
+  kti refs|references <file> <line[:col]>                 Find semantic usages
+  kti sym|symbols <file-or-dir> [query] [-l <limit>]      File outline or workspace symbol search
+  kti act|actions <file> <line[-end]> [-a <title>]        List or apply IntelliJ quick fixes
+  kti ren|rename <file> <line[:col]> <new> [-s <n>] [-a]  Semantic rename (dry-run by default)
+  kti dec|decompile <workspace> <jar-or-jrt-uri>          Decompile library class via IntelliJ
+  kti calls <file> <line[:col]> [-d incoming|outgoing]    Inspect call hierarchy
+  kti st|status [path]                                    Show workspace import/index status
+  kti reload [path]                                       Trigger Gradle/Maven workspace reload
 
 Flags:
-  --symbol <name>                                               Auto-snap to exact column of symbol on line
-  --json                                                        Output raw structured JSON
+  -s, --symbol <name>                                     Auto-snap to exact column of symbol on line
+  -a, --apply [title]                                     Apply rename (flag) or code action (with title)
+  -d, --direction <dir>                                   Call hierarchy direction (incoming | outgoing)
+  -l, --limit <n>                                         Max symbols to return
+  -j, --json                                              Output raw structured JSON
+  -v, --version                                           Print version
+  -h, --help                                              Show this help
 `);
 }
 
