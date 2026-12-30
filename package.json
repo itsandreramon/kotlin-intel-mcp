@@ -1,6 +1,6 @@
 {
   "name": "kotlin-intel-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Invisible multi-repo IntelliJ/K2 Kotlin code intelligence MCP server and CLI for coding agents",
   "license": "MIT",
   "author": "itsandreramon",
@@ -46,6 +46,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "verify:lockfile": "node scripts/verify-lockfile.mjs",
+    "verify:osv": "node scripts/check-osv.mjs",
+    "sbom:generate": "node scripts/generate-sbom.mjs sbom.cdx.json",
     "prepublishOnly": "npm run verify:lockfile && npm run typecheck && npm run build && npm test"
   },
   "dependencies": {

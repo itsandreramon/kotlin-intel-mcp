@@ -21,6 +21,8 @@ export interface SyncedDocument {
   readonly changed: boolean;
 }
 
+export const MAX_SYNC_FILE_BYTES = 16 * 1024 * 1024; // 16 MiB
+
 const BUILD_FILE_NAMES = new Set([
   'settings.gradle.kts',
   'settings.gradle',
@@ -46,22 +48,48 @@ export class DiskDocumentSync {
 
   ensureSynced(filePath: string): SyncedDocument {
     const realPath = normalizeFilePath(filePath);
-    if (!fs.existsSync(realPath)) {
-      throw new Error(`File not found: ${filePath}`);
+    let fd: number;
+    try {
+      fd = fs.openSync(realPath, 'r');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new Error(`File not found: ${filePath}`);
+      }
+      if (code === 'EISDIR') {
+        throw new Error(`Not a regular file: ${filePath}`);
+      }
+      throw error;
     }
-    const stat = fs.statSync(realPath);
+
+    let stat: fs.Stats;
+    let content: string;
     const existing = this.openDocs.get(realPath);
+    try {
+      stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        throw new Error(`Not a regular file: ${filePath}`);
+      }
+      if (stat.size > MAX_SYNC_FILE_BYTES) {
+        throw new Error(
+          `Refusing to sync oversized file (${stat.size} bytes > ${MAX_SYNC_FILE_BYTES} bytes): ${filePath}`,
+        );
+      }
 
-    if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) {
-      return {
-        path: realPath,
-        uri: existing.uri,
-        version: existing.version,
-        changed: false,
-      };
+      if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) {
+        return {
+          path: realPath,
+          uri: existing.uri,
+          version: existing.version,
+          changed: false,
+        };
+      }
+
+      content = fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
     }
 
-    const content = fs.readFileSync(realPath, 'utf8');
     const sha256 = hashText(content);
 
     if (!existing) {

@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as fs from 'node:fs';
 import { z } from 'zod';
+import { AuditLogger, type AuditCategory } from '../broker/audit.js';
 import { loadBrokerConfig, type BrokerConfig } from '../broker/config.js';
 import { WorkspacePool } from '../broker/pool.js';
 import type { DiagnosticSeverity, RequestContext } from '../engine/types.js';
@@ -66,11 +67,33 @@ interface HandlerExtra {
     | undefined;
 }
 
-export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
+export interface McpServerOptions {
+  readonly readOnly?: boolean;
+  readonly auditLogger?: AuditLogger;
+}
+
+class PolicyDeniedError extends Error {}
+
+export function createKotlinIntelMcpServer(
+  pool: WorkspacePool,
+  options: McpServerOptions = {},
+): McpServer {
+  const readOnly = options.readOnly ?? false;
+  const auditLogger = options.auditLogger;
   const server = new McpServer({
     name: 'kotlin-intel-mcp',
     version: PACKAGE_VERSION,
   });
+
+  const executeTool = <T extends string>(
+    meta: {
+      readonly tool: string;
+      readonly category: AuditCategory;
+      readonly targets?: readonly string[];
+      readonly detail?: string;
+    },
+    fn: () => Promise<T>,
+  ) => runAuditedTool(auditLogger, meta, fn);
 
   server.registerTool(
     'kotlin_diagnostics',
@@ -84,7 +107,8 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
         paths: z
           .array(z.string().min(1))
           .min(1)
-          .describe('Absolute (or cwd-relative) file paths to analyze'),
+          .max(100)
+          .describe('Absolute (or cwd-relative) file paths to analyze (max 100)'),
         severity: z
           .enum(['error', 'warning', 'info', 'hint'])
           .optional()
@@ -102,7 +126,7 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ paths, severity, includeRelated, waitForReadyMs }, extra) =>
-      runTool(async () => {
+      executeTool({ tool: 'kotlin_diagnostics', category: 'read', targets: paths }, async () => {
         const ctx = buildRequestContext(extra);
         const sections: string[] = [];
         for (const filePath of paths) {
@@ -134,7 +158,7 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       inputSchema: POSITION_SCHEMA,
     },
     async ({ path: filePath, line, column, symbol }, extra) =>
-      runTool(async () => {
+      executeTool({ tool: 'kotlin_hover', category: 'read', targets: [filePath] }, async () => {
         const pos = resolveFilePosition({
           path: filePath,
           line,
@@ -159,22 +183,25 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       inputSchema: POSITION_SCHEMA,
     },
     async ({ path: filePath, line, column, symbol }, extra) =>
-      runTool(async () => {
-        const pos = resolveFilePosition({
-          path: filePath,
-          line,
-          ...(column !== undefined ? { column } : {}),
-          ...(symbol !== undefined ? { symbol } : {}),
-        });
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(pos.path, async ({ engine }) => {
-          const locations = await engine.getDefinitions(pos, ctx);
-          return formatLocations(
-            locations,
-            `No definition found at ${pos.path}:${pos.line}:${pos.column}.`,
-          );
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_definition', category: 'read', targets: [filePath] },
+        async () => {
+          const pos = resolveFilePosition({
+            path: filePath,
+            line,
+            ...(column !== undefined ? { column } : {}),
+            ...(symbol !== undefined ? { symbol } : {}),
+          });
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(pos.path, async ({ engine }) => {
+            const locations = await engine.getDefinitions(pos, ctx);
+            return formatLocations(
+              locations,
+              `No definition found at ${pos.path}:${pos.line}:${pos.column}.`,
+            );
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -186,22 +213,25 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       inputSchema: POSITION_SCHEMA,
     },
     async ({ path: filePath, line, column, symbol }, extra) =>
-      runTool(async () => {
-        const pos = resolveFilePosition({
-          path: filePath,
-          line,
-          ...(column !== undefined ? { column } : {}),
-          ...(symbol !== undefined ? { symbol } : {}),
-        });
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(pos.path, async ({ engine }) => {
-          const locations = await engine.getTypeDefinitions(pos, ctx);
-          return formatLocations(
-            locations,
-            `No type definition found at ${pos.path}:${pos.line}:${pos.column}.`,
-          );
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_type_definition', category: 'read', targets: [filePath] },
+        async () => {
+          const pos = resolveFilePosition({
+            path: filePath,
+            line,
+            ...(column !== undefined ? { column } : {}),
+            ...(symbol !== undefined ? { symbol } : {}),
+          });
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(pos.path, async ({ engine }) => {
+            const locations = await engine.getTypeDefinitions(pos, ctx);
+            return formatLocations(
+              locations,
+              `No type definition found at ${pos.path}:${pos.line}:${pos.column}.`,
+            );
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -217,23 +247,26 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ path: filePath, line, column, symbol, limit }, extra) =>
-      runTool(async () => {
-        const pos = resolveFilePosition({
-          path: filePath,
-          line,
-          ...(column !== undefined ? { column } : {}),
-          ...(symbol !== undefined ? { symbol } : {}),
-        });
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(pos.path, async ({ engine }) => {
-          const locations = await engine.getImplementations(pos, ctx);
-          return formatLocations(
-            locations,
-            `No implementations found at ${pos.path}:${pos.line}:${pos.column}.`,
-            limit ?? 100,
-          );
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_implementations', category: 'read', targets: [filePath] },
+        async () => {
+          const pos = resolveFilePosition({
+            path: filePath,
+            line,
+            ...(column !== undefined ? { column } : {}),
+            ...(symbol !== undefined ? { symbol } : {}),
+          });
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(pos.path, async ({ engine }) => {
+            const locations = await engine.getImplementations(pos, ctx);
+            return formatLocations(
+              locations,
+              `No implementations found at ${pos.path}:${pos.line}:${pos.column}.`,
+              limit ?? 100,
+            );
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -252,23 +285,26 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ path: filePath, line, column, symbol, includeDeclaration, limit }, extra) =>
-      runTool(async () => {
-        const pos = resolveFilePosition({
-          path: filePath,
-          line,
-          ...(column !== undefined ? { column } : {}),
-          ...(symbol !== undefined ? { symbol } : {}),
-        });
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(pos.path, async ({ engine }) => {
-          const locations = await engine.getReferences(pos, includeDeclaration ?? false, ctx);
-          return formatLocations(
-            locations,
-            `No references found at ${pos.path}:${pos.line}:${pos.column}.`,
-            limit ?? 100,
-          );
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_references', category: 'read', targets: [filePath] },
+        async () => {
+          const pos = resolveFilePosition({
+            path: filePath,
+            line,
+            ...(column !== undefined ? { column } : {}),
+            ...(symbol !== undefined ? { symbol } : {}),
+          });
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(pos.path, async ({ engine }) => {
+            const locations = await engine.getReferences(pos, includeDeclaration ?? false, ctx);
+            return formatLocations(
+              locations,
+              `No references found at ${pos.path}:${pos.line}:${pos.column}.`,
+              limit ?? 100,
+            );
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -286,7 +322,7 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ path: targetPath, query, limit }, extra) =>
-      runTool(async () => {
+      executeTool({ tool: 'kotlin_symbols', category: 'read', targets: [targetPath] }, async () => {
         const ctx = buildRequestContext(extra);
         return pool.withEngineForPath(targetPath, async ({ engine }) => {
           if (query !== undefined && query.trim().length > 0) {
@@ -322,17 +358,20 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ path: filePath, line, endLine }, extra) =>
-      runTool(async () => {
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(filePath, async ({ engine }) => {
-          const actions = await engine.getCodeActions(
-            filePath,
-            { startLine: line, endLine: endLine ?? line },
-            ctx,
-          );
-          return formatCodeActions(filePath, line, actions);
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_code_actions', category: 'read', targets: [filePath] },
+        async () => {
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(filePath, async ({ engine }) => {
+            const actions = await engine.getCodeActions(
+              filePath,
+              { startLine: line, endLine: endLine ?? line },
+              ctx,
+            );
+            return formatCodeActions(filePath, line, actions);
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -356,18 +395,26 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ path: filePath, line, endLine, title }, extra) =>
-      runTool(async () => {
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(filePath, async ({ engine }) => {
-          const result = await engine.applyCodeAction(
-            filePath,
-            { startLine: line, endLine: endLine ?? line },
-            title,
-            ctx,
-          );
-          return formatAppliedCodeAction(result);
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_apply_code_action', category: 'write', targets: [filePath], detail: title },
+        async () => {
+          if (readOnly) {
+            throw new PolicyDeniedError(
+              'Write operations are disabled in read-only mode (--read-only / KOTLIN_INTEL_READ_ONLY).',
+            );
+          }
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(filePath, async ({ engine }) => {
+            const result = await engine.applyCodeAction(
+              filePath,
+              { startLine: line, endLine: endLine ?? line },
+              title,
+              ctx,
+            );
+            return formatAppliedCodeAction(result);
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -387,25 +434,40 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
           .describe('Preview edits without modifying files (default: true)'),
       },
     },
-    async ({ path: filePath, line, column, symbol, newName, dryRun }, extra) =>
-      runTool(async () => {
-        const pos = resolveFilePosition({
-          path: filePath,
-          line,
-          ...(column !== undefined ? { column } : {}),
-          ...(symbol !== undefined ? { symbol } : {}),
-        });
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(pos.path, async ({ engine }) => {
-          const result = await engine.renameSymbol(
-            pos,
-            newName,
-            { dryRun: dryRun ?? true },
-            ctx,
-          );
-          return formatRenameResult(result);
-        });
-      }),
+    async ({ path: filePath, line, column, symbol, newName, dryRun }, extra) => {
+      const effectiveDryRun = dryRun ?? true;
+      return executeTool(
+        {
+          tool: 'kotlin_rename',
+          category: effectiveDryRun ? 'read' : 'write',
+          targets: [filePath],
+          detail: `dryRun=${effectiveDryRun}`,
+        },
+        async () => {
+          if (readOnly && !effectiveDryRun) {
+            throw new PolicyDeniedError(
+              'Write operations are disabled in read-only mode (--read-only / KOTLIN_INTEL_READ_ONLY). Pass dryRun=true to preview.',
+            );
+          }
+          const pos = resolveFilePosition({
+            path: filePath,
+            line,
+            ...(column !== undefined ? { column } : {}),
+            ...(symbol !== undefined ? { symbol } : {}),
+          });
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(pos.path, async ({ engine }) => {
+            const result = await engine.renameSymbol(
+              pos,
+              newName,
+              { dryRun: effectiveDryRun },
+              ctx,
+            );
+            return formatRenameResult(result);
+          });
+        },
+      );
+    },
   );
 
   server.registerTool(
@@ -435,13 +497,16 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ workspacePath, uri, maxLines }, extra) =>
-      runTool(async () => {
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(workspacePath, async ({ engine }) => {
-          const doc = await engine.decompile(uri, ctx);
-          return formatDecompiledDocument(doc, uri, maxLines ?? 400);
-        });
-      }),
+      executeTool(
+        { tool: 'kotlin_decompile', category: 'read', targets: [workspacePath], detail: uri },
+        async () => {
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(workspacePath, async ({ engine }) => {
+            const doc = await engine.decompile(uri, ctx);
+            return formatDecompiledDocument(doc, uri, maxLines ?? 400);
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -457,19 +522,27 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
       },
     },
     async ({ path: filePath, line, column, symbol, direction }, extra) =>
-      runTool(async () => {
-        const pos = resolveFilePosition({
-          path: filePath,
-          line,
-          ...(column !== undefined ? { column } : {}),
-          ...(symbol !== undefined ? { symbol } : {}),
-        });
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(pos.path, async ({ engine }) => {
-          const items = await engine.getCallHierarchy(pos, direction, ctx);
-          return formatCallHierarchy(items, direction);
-        });
-      }),
+      executeTool(
+        {
+          tool: 'kotlin_call_hierarchy',
+          category: 'read',
+          targets: [filePath],
+          detail: direction,
+        },
+        async () => {
+          const pos = resolveFilePosition({
+            path: filePath,
+            line,
+            ...(column !== undefined ? { column } : {}),
+            ...(symbol !== undefined ? { symbol } : {}),
+          });
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(pos.path, async ({ engine }) => {
+            const items = await engine.getCallHierarchy(pos, direction, ctx);
+            return formatCallHierarchy(items, direction);
+          });
+        },
+      ),
   );
 
   server.registerTool(
@@ -492,28 +565,42 @@ export function createKotlinIntelMcpServer(pool: WorkspacePool): McpServer {
           .describe('Action to run (default: status)'),
       },
     },
-    async ({ path: targetPath, action }, extra) =>
-      runTool(async () => {
-        const verb = action ?? 'status';
-        if (verb === 'status' && !targetPath) {
-          return formatWorkspaceStatuses(pool.listStatuses());
-        }
-        if (!targetPath) {
-          throw new Error(`'path' is required for action '${verb}'.`);
-        }
-        const ctx = buildRequestContext(extra);
-        return pool.withEngineForPath(targetPath, async ({ engine }) => {
-          if (verb === 'reload') {
-            const updated = await engine.reloadWorkspace(ctx);
-            return formatWorkspaceStatuses([updated]);
+    async ({ path: targetPath, action }, extra) => {
+      const verb = action ?? 'status';
+      return executeTool(
+        {
+          tool: 'kotlin_workspace_status',
+          category: verb === 'clear_cache' ? 'write' : 'lifecycle',
+          ...(targetPath ? { targets: [targetPath] } : {}),
+          detail: `action=${verb}`,
+        },
+        async () => {
+          if (verb === 'clear_cache' && readOnly) {
+            throw new PolicyDeniedError(
+              'Cache deletion is disabled in read-only mode (--read-only / KOTLIN_INTEL_READ_ONLY).',
+            );
           }
-          if (verb === 'clear_cache') {
-            const updated = await engine.clearCacheAndRestart(ctx);
-            return formatWorkspaceStatuses([updated]);
+          if (verb === 'status' && !targetPath) {
+            return formatWorkspaceStatuses(pool.listStatuses());
           }
-          return formatWorkspaceStatuses([engine.status()]);
-        });
-      }),
+          if (!targetPath) {
+            throw new Error(`'path' is required for action '${verb}'.`);
+          }
+          const ctx = buildRequestContext(extra);
+          return pool.withEngineForPath(targetPath, async ({ engine }) => {
+            if (verb === 'reload') {
+              const updated = await engine.reloadWorkspace(ctx);
+              return formatWorkspaceStatuses([updated]);
+            }
+            if (verb === 'clear_cache') {
+              const updated = await engine.clearCacheAndRestart(ctx);
+              return formatWorkspaceStatuses([updated]);
+            }
+            return formatWorkspaceStatuses([engine.status()]);
+          });
+        },
+      );
+    },
   );
 
   return server;
@@ -524,7 +611,11 @@ export async function startMcpStdioServer(
 ): Promise<void> {
   const config = loadBrokerConfig(configOverrides);
   const pool = new WorkspacePool(config);
-  const server = createKotlinIntelMcpServer(pool);
+  const auditLogger = config.auditLogPath ? new AuditLogger(config.auditLogPath) : undefined;
+  const server = createKotlinIntelMcpServer(pool, {
+    readOnly: config.readOnly,
+    ...(auditLogger ? { auditLogger } : {}),
+  });
   const transport = new StdioServerTransport();
 
   let shuttingDown = false;
@@ -574,15 +665,42 @@ function buildRequestContext(extra?: HandlerExtra): RequestContext {
   };
 }
 
-async function runTool(fn: () => Promise<string>): Promise<{
+async function runAuditedTool(
+  auditLogger: AuditLogger | undefined,
+  meta: {
+    readonly tool: string;
+    readonly category: AuditCategory;
+    readonly targets?: readonly string[];
+    readonly detail?: string;
+  },
+  fn: () => Promise<string>,
+): Promise<{
   content: Array<{ type: 'text'; text: string }>;
   isError?: boolean;
 }> {
+  const start = Date.now();
   try {
     const text = await fn();
+    auditLogger?.record({
+      tool: meta.tool,
+      category: meta.category,
+      outcome: 'allowed',
+      durationMs: Date.now() - start,
+      ...(meta.targets ? { targets: meta.targets } : {}),
+      ...(meta.detail ? { detail: meta.detail } : {}),
+    });
     return { content: [{ type: 'text', text }] };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const outcome = error instanceof PolicyDeniedError ? 'denied' : 'error';
+    auditLogger?.record({
+      tool: meta.tool,
+      category: meta.category,
+      outcome,
+      durationMs: Date.now() - start,
+      ...(meta.targets ? { targets: meta.targets } : {}),
+      detail: meta.detail ? `${meta.detail} (${message})` : message,
+    });
     return {
       content: [{ type: 'text', text: `Error: ${message}` }],
       isError: true,

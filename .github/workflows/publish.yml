@@ -73,8 +73,11 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run verify:lockfile
+          npm audit signatures
+          npm run verify:osv
           npm audit --omit=dev --audit-level=low
           npm audit --audit-level=moderate
+          npm run sbom:generate
           npm run typecheck
           npm run build
           npm test
@@ -88,7 +91,7 @@ jobs:
           else
             npm publish --access public --loglevel=verbose
           fi
-      - name: Create GitHub Release for newly published version
+      - name: Create GitHub Release with CycloneDX SBOM
         if: steps.version.outputs.should_publish == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,6 +103,7 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" \
+            sbom.cdx.json \
             --target "${GITHUB_SHA}" \
             --title "${TAG}" \
             --generate-notes

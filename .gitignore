@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+sbom.cdx.json
 *.tsbuildinfo
 .DS_Store
 .idea/

@@ -41,7 +41,13 @@ async function main(): Promise<void> {
   }
 
   if (command === 'serve') {
-    await startMcpStdioServer();
+    const serveArgs = args.slice(1);
+    const readOnlyFlag = hasAnyFlag(serveArgs, ['--read-only']);
+    const auditLogPath = readAnyFlag(serveArgs, ['--audit-log']);
+    await startMcpStdioServer({
+      ...(readOnlyFlag ? { readOnly: true } : {}),
+      ...(auditLogPath ? { auditLogPath } : {}),
+    });
     return;
   }
 
@@ -105,10 +111,11 @@ async function main(): Promise<void> {
   }
 
   const jsonMode = hasAnyFlag(args, ['--json', '-j']);
+  const readOnly = config.readOnly || hasAnyFlag(args, ['--read-only']);
   const pool = new WorkspacePool(config, { enableIdleReaper: false });
 
   try {
-    await dispatchCliCommand(command, args.slice(1), pool, jsonMode);
+    await dispatchCliCommand(command, args.slice(1), pool, jsonMode, readOnly);
   } finally {
     await pool.shutdownAll();
   }
@@ -119,6 +126,7 @@ async function dispatchCliCommand(
   rest: string[],
   pool: WorkspacePool,
   jsonMode: boolean,
+  readOnly: boolean,
 ): Promise<void> {
   switch (command) {
     case 'diagnostics': {
@@ -233,6 +241,11 @@ async function dispatchCliCommand(
       }
       await pool.withEngineForPath(filePath, async ({ engine }) => {
         if (applyTitle) {
+          if (readOnly) {
+            throw new Error(
+              'Write operations are disabled in read-only mode (--read-only / KOTLIN_INTEL_READ_ONLY).',
+            );
+          }
           const result = await engine.applyCodeAction(filePath, { startLine, endLine }, applyTitle);
           output(jsonMode, result, () => formatAppliedCodeAction(result));
         } else {
@@ -256,6 +269,11 @@ async function dispatchCliCommand(
         );
       }
       const pos = resolveCoord(filePath, coord, symbol);
+      if (apply && readOnly) {
+        throw new Error(
+          'Write operations are disabled in read-only mode (--read-only / KOTLIN_INTEL_READ_ONLY).',
+        );
+      }
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.renameSymbol(pos, newName, { dryRun: !apply });
         output(jsonMode, result, () => formatRenameResult(result));
@@ -358,7 +376,7 @@ function printHelp(): void {
   console.log(`kti (kotlin-intel-mcp) v${PACKAGE_VERSION} — Invisible multi-repo IntelliJ/K2 Kotlin intelligence
 
 Usage:
-  kti [serve]                                             Start MCP server over stdio
+  kti [serve] [--read-only] [--audit-log <path>]          Start MCP server over stdio
   kti setup [--check | --update]                          Check, verify, or update kotlin-lsp
   kti diag|diagnostics <file...> [--severity <lvl>]       Run IntelliJ diagnostics & inspections
   kti hov|hover <file> <line[:col]> [-s <name>]           Get inferred type & KDoc
@@ -380,6 +398,8 @@ Flags:
   -d, --direction <dir>                                   Call hierarchy direction (incoming | outgoing)
   -l, --limit <n>                                         Max symbols to return
   -j, --json                                              Output raw structured JSON
+  --read-only                                             Disable write & cache-clear operations
+  --audit-log <path>                                      Append structured JSONL audit events
   -v, --version                                           Print version
   -h, --help                                              Show this help
 `);
