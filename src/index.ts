@@ -11,6 +11,7 @@ export {
 export {
   PINNED_KOTLIN_LSP_SHA256,
   PINNED_KOTLIN_LSP_VERSION,
+  checkKotlinLspUpdate,
   ensureKotlinLspInstalled,
 } from './engine/kotlin-lsp/installer.js';
 export {

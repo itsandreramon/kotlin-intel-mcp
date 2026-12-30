@@ -1,0 +1,85 @@
+name: Update pinned kotlin-lsp
+
+on:
+  schedule:
+    # Weekly on Mondays at 08:00 UTC
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+    inputs:
+      min_age_days:
+        description: 'Minimum release age in days before opening a bump PR (cooldown)'
+        type: string
+        default: '3'
+
+permissions: {}
+
+jobs:
+  check-and-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
+      - name: Check latest JetBrains kotlin-lsp release & SHA-256 checksums
+        id: check
+        env:
+          MIN_AGE_DAYS: ${{ github.event.inputs.min_age_days || '3' }}
+        run: |
+          node scripts/update-kotlin-lsp-pin.mjs \
+            --min-age-days "$MIN_AGE_DAYS" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Install dependencies and verify tests
+        if: steps.check.outputs.updated == 'true'
+        run: |
+          npm ci --ignore-scripts
+          npm run verify:lockfile
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Open pull request for new kotlin-lsp pin
+        if: steps.check.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_VERSION: ${{ steps.check.outputs.old_version }}
+          NEW_VERSION: ${{ steps.check.outputs.new_version }}
+          RELEASE_URL: ${{ steps.check.outputs.release_url }}
+          PUBLISHED_AT: ${{ steps.check.outputs.published_at }}
+        run: |
+          BRANCH="chore/kotlin-lsp-${NEW_VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add src/engine/kotlin-lsp/installer.ts
+          git commit -m "chore: bump pinned kotlin-lsp from ${OLD_VERSION} to ${NEW_VERSION}"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${BRANCH}"
+
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            echo "PR #${EXISTING} already open for ${BRANCH}; updated branch."
+            exit 0
+          fi
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore: bump pinned kotlin-lsp to ${NEW_VERSION}" \
+            --body "$(cat <<EOF
+          Updates \`PINNED_KOTLIN_LSP_VERSION\` and all 6 per-platform SHA-256 checksums in \`src/engine/kotlin-lsp/installer.ts\`.
+
+          - **Previous version:** \`${OLD_VERSION}\`
+          - **New version:** \`${NEW_VERSION}\`
+          - **Published at:** ${PUBLISHED_AT}
+          - **Upstream release:** ${RELEASE_URL}
+
+          Checksums were fetched over HTTPS from \`https://download.jetbrains.com\` and verified by \`npm test\`.
+          EOF
+          )"

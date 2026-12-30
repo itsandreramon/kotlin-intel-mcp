@@ -129,6 +129,31 @@ function findExecutableOnPath(
   return undefined;
 }
 
+export function compareSemverDesc(a: string, b: string): number {
+  const partsA = parseSemverTuple(a);
+  const partsB = parseSemverTuple(b);
+  if (partsA && partsB) {
+    for (let index = 0; index < 3; index += 1) {
+      const diff = partsB[index]! - partsA[index]!;
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+  if (partsA && !partsB) return -1;
+  if (!partsA && partsB) return 1;
+  return b.localeCompare(a);
+}
+
+function parseSemverTuple(value: string): readonly [number, number, number] | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());
+  if (!match?.[1] || !match[2] || !match[3]) return undefined;
+  return [
+    Number.parseInt(match[1], 10),
+    Number.parseInt(match[2], 10),
+    Number.parseInt(match[3], 10),
+  ];
+}
+
 function findLatestCachedLauncher(
   cacheDir: string,
   platform: NodeJS.Platform,
@@ -142,8 +167,7 @@ function findLatestCachedLauncher(
       .readdirSync(serversRoot, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
-      .sort()
-      .reverse();
+      .sort(compareSemverDesc);
   } catch {
     return undefined;
   }

@@ -3,7 +3,11 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveKotlinLspBinary, type ResolvedLspBinary } from './binary.js';
+import {
+  compareSemverDesc,
+  resolveKotlinLspBinary,
+  type ResolvedLspBinary,
+} from './binary.js';
 
 interface GithubReleaseResponse {
   readonly tag_name: string;
@@ -48,6 +52,29 @@ export function getPinnedSha256(
 ): string | undefined {
   if (version !== PINNED_KOTLIN_LSP_VERSION) return undefined;
   return PINNED_KOTLIN_LSP_SHA256[`${platform}/${arch}`];
+}
+
+export async function checkKotlinLspUpdate(options: {
+  readonly configuredPath?: string;
+  readonly cacheDir: string;
+}): Promise<{
+  readonly installed: ResolvedLspBinary | null;
+  readonly pinnedVersion: string;
+  readonly latestVersion: string;
+  readonly updateAvailable: boolean;
+}> {
+  const installed =
+    resolveKotlinLspBinary({
+      ...(options.configuredPath ? { configuredPath: options.configuredPath } : {}),
+      cacheDir: options.cacheDir,
+    }) ?? null;
+  const latestVersion = await fetchLatestReleaseVersion();
+  return {
+    installed,
+    pinnedVersion: PINNED_KOTLIN_LSP_VERSION,
+    latestVersion,
+    updateAvailable: compareSemverDesc(latestVersion, PINNED_KOTLIN_LSP_VERSION) < 0,
+  };
 }
 
 export async function ensureKotlinLspInstalled(options: {

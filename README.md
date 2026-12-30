@@ -38,7 +38,7 @@ JetBrains' [`kotlin-lsp`](https://github.com/Kotlin/kotlin-lsp) is the engine un
    ```bash
    brew install JetBrains/utils/kotlin-lsp
    ```
-   *(Or run `npx -y kotlin-intel-mcp setup` to install the pinned `kotlin-lsp` release verified against embedded per-platform SHA-256 checksums into `~/.cache/kotlin-intel-mcp/kotlin-lsp/`. Pass `--update` to explicitly pull a newer verified JetBrains release.)*
+   *(Or run `npx -y kotlin-intel-mcp setup` to install the pinned `kotlin-lsp` release verified against embedded per-platform SHA-256 checksums into `~/.cache/kotlin-intel-mcp/kotlin-lsp/`. Use `setup --check` to inspect upstream versions without downloading, or `setup --update` to explicitly upgrade.)*
 
 ## Agent MCP Configuration
 

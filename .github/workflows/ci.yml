@@ -38,7 +38,7 @@ jobs:
             for (const required of ["dist/cli/main.js", "npm-shrinkwrap.json", "package.json", "LICENSE", "SECURITY.md"]) {
               if (!paths.has(required)) throw new Error(`Missing required file in tarball: ${required}`);
             }
-            for (const forbidden of [".npmrc", "scripts/verify-lockfile.mjs"]) {
+            for (const forbidden of [".npmrc", "scripts/verify-lockfile.mjs", "scripts/update-kotlin-lsp-pin.mjs"]) {
               if (paths.has(forbidden)) throw new Error(`Forbidden file leaked into tarball: ${forbidden}`);
             }
             console.log(`Tarball verified (${paths.size} files, npm-shrinkwrap.json included).`);

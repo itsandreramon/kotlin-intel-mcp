@@ -2,7 +2,10 @@
 import * as fs from 'node:fs';
 import { loadBrokerConfig } from '../broker/config.js';
 import { WorkspacePool } from '../broker/pool.js';
-import { ensureKotlinLspInstalled } from '../engine/kotlin-lsp/installer.js';
+import {
+  checkKotlinLspUpdate,
+  ensureKotlinLspInstalled,
+} from '../engine/kotlin-lsp/installer.js';
 import type { DiagnosticSeverity } from '../engine/types.js';
 import {
   formatAppliedCodeAction,
@@ -43,6 +46,28 @@ async function main(): Promise<void> {
   const config = loadBrokerConfig();
 
   if (command === 'setup') {
+    if (args.includes('--check')) {
+      const info = await checkKotlinLspUpdate({
+        ...(config.lspPath ? { configuredPath: config.lspPath } : {}),
+        cacheDir: config.cacheDir,
+      });
+      console.log(
+        JSON.stringify(
+          {
+            installedSource: info.installed?.source ?? null,
+            launcherPath: info.installed?.launcherPath ?? null,
+            routerPath: info.installed?.routerPath ?? null,
+            pinnedVersion: info.pinnedVersion,
+            latestUpstreamVersion: info.latestVersion,
+            updateAvailable: info.updateAvailable,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
     const forceUpdate = args.includes('--update');
     const resolved = await ensureKotlinLspInstalled({
       ...(config.lspPath ? { configuredPath: config.lspPath } : {}),
@@ -347,7 +372,7 @@ function printHelp(): void {
 
 Usage:
   kotlin-intel-mcp [serve]                                      Start MCP server over stdio
-  kotlin-intel-mcp setup [--update]                             Verify or install JetBrains kotlin-lsp
+  kotlin-intel-mcp setup [--check | --update]                   Check, verify, or update kotlin-lsp
   kotlin-intel-mcp diagnostics <file...> [--severity <lvl>]     Run IntelliJ diagnostics & inspections
   kotlin-intel-mcp hover <file> <line[:col]> [--symbol <name>]  Get inferred type & KDoc
   kotlin-intel-mcp definition <file> <line[:col]> [--symbol]    Go to definition
