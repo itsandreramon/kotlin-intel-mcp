@@ -1432,15 +1432,25 @@ const MAX_PREVIEW_FILE_BYTES = 5 * 1024 * 1024; // 5 MiB
 
 function readLinePreview(uri: string, line1Based: number): string | undefined {
   if (!uri.startsWith('file://') || line1Based < 1) return undefined;
+  let fd: number | undefined;
   try {
     const absPath = fileURLToPath(uri);
-    const stat = fs.statSync(absPath);
+    fd = fs.openSync(absPath, 'r');
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_PREVIEW_FILE_BYTES) return undefined;
-    const lines = fs.readFileSync(absPath, 'utf8').split(/\r?\n/);
+    const lines = fs.readFileSync(fd, 'utf8').split(/\r?\n/);
     const line = lines[line1Based - 1];
     return line !== undefined ? line.trim() : undefined;
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
   }
 }
 
@@ -1561,16 +1571,17 @@ export function applyWorkspaceEditToDisk(
 ): string[] {
   const editsByUri = collectWorkspaceEditsByUri(edit);
 
-  // Pre-validate every target path is a regular file strictly inside `workspaceRoot`.
+  // Pre-validate every target path is strictly inside `workspaceRoot` BEFORE probing file type
+  // so external paths always fail uniformly without disclosing host filesystem existence.
   const validated: Array<{ uri: string; absPath: string; edits: LspTextEdit[] }> = [];
   for (const [uri, edits] of editsByUri) {
     if (!uri.startsWith('file://') || edits.length === 0) continue;
     const rawPath = fileURLToPath(uri);
+    const absPath = assertWithinWorkspace(rawPath, workspaceRoot);
     const lstat = fs.lstatSync(rawPath);
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       throw new Error(`Refusing to modify non-regular file or symlink: ${rawPath}`);
     }
-    const absPath = assertWithinWorkspace(rawPath, workspaceRoot);
     validated.push({ uri, absPath, edits });
   }
 

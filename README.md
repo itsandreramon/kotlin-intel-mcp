@@ -42,7 +42,7 @@ JetBrains' [`kotlin-lsp`](https://github.com/Kotlin/kotlin-lsp) is the engine un
 
 ## Agent MCP Configuration
 
-### Via `npx` (once published to npm)
+### Via `npx` (recommended)
 
 ```json
 {
@@ -135,7 +135,9 @@ Optional global config at `~/.config/kotlin-intel-mcp/config.json` (or `KOTLIN_I
   "requestTimeoutMs": 30000,
   "preferRouter": true,
   "autoDownload": true,
-  "downloadAdditionalArtifacts": false
+  "downloadAdditionalArtifacts": false,
+  "readOnly": false,
+  "auditLogPath": ""
 }
 ```
 

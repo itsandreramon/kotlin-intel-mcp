@@ -42,6 +42,8 @@ export const ALLOWED_JETBRAINS_DOWNLOAD_HOSTS = [
 
 const METADATA_TIMEOUT_MS = 30_000;
 const ARCHIVE_TIMEOUT_MS = 300_000;
+const ARCHIVE_EXEC_TIMEOUT_MS = 120_000;
+const ARCHIVE_LIST_MAX_BUFFER = 32 * 1024 * 1024; // 32 MiB
 const MAX_METADATA_BYTES = 1024 * 1024; // 1 MiB
 const MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024; // 1 GiB
 
@@ -382,24 +384,77 @@ export function verifySha256(bytes: Buffer, expectedText: string, fileName: stri
 
 function extractArchive(archiveFile: string, destDir: string, kind: 'zip' | 'tar.gz'): void {
   const canonicalDest = fs.realpathSync.native(destDir);
+  const listOpts = {
+    encoding: 'utf8' as const,
+    timeout: ARCHIVE_EXEC_TIMEOUT_MS,
+    maxBuffer: ARCHIVE_LIST_MAX_BUFFER,
+  };
+  const extractOpts = {
+    stdio: 'pipe' as const,
+    timeout: ARCHIVE_EXEC_TIMEOUT_MS,
+    maxBuffer: ARCHIVE_LIST_MAX_BUFFER,
+  };
+
   if (kind === 'tar.gz') {
-    const entries = execFileSync('tar', ['-tzf', archiveFile], { encoding: 'utf8' })
+    const entries = execFileSync('tar', ['-tzf', archiveFile], listOpts)
       .split(/\r?\n/)
       .filter(Boolean);
     assertSafeArchiveEntries(entries, canonicalDest);
-    const verboseListing = execFileSync('tar', ['-tvzf', archiveFile], { encoding: 'utf8' })
+    const verboseListing = execFileSync('tar', ['-tvzf', archiveFile], listOpts)
       .split(/\r?\n/)
       .filter(Boolean);
     assertSafeTarVerboseListing(verboseListing, canonicalDest);
-    execFileSync('tar', ['-xzf', archiveFile, '-C', destDir], { stdio: 'pipe' });
+    execFileSync('tar', ['-xzf', archiveFile, '-C', destDir], extractOpts);
   } else {
-    const entries = execFileSync('unzip', ['-Z1', archiveFile], { encoding: 'utf8' })
+    const entries = execFileSync('unzip', ['-Z1', archiveFile], listOpts)
       .split(/\r?\n/)
       .filter(Boolean);
     assertSafeArchiveEntries(entries, canonicalDest);
-    execFileSync('unzip', ['-q', archiveFile, '-d', destDir], { stdio: 'pipe' });
+    const zipListing = execFileSync('unzip', ['-Z', archiveFile], listOpts)
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assertSafeZipVerboseListing(zipListing, entries);
+    execFileSync('unzip', ['-q', archiveFile, '-d', destDir], extractOpts);
   }
   assertNoEscapingSymlinks(canonicalDest);
+}
+
+/**
+ * Inspects `unzip -Z` output BEFORE extraction to reject special device/FIFO entries and
+ * prevent symlink-traversal zip attacks where a symlink entry is later traversed as a parent
+ * directory by another entry in the same archive.
+ */
+export function assertSafeZipVerboseListing(
+  zipInfoLines: readonly string[],
+  entryNames: readonly string[],
+): void {
+  const symlinkPaths: string[] = [];
+  for (const line of zipInfoLines) {
+    const trimmed = line.trim();
+    const match = /^([bcpld-][rwxstST-]{9})\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(
+      trimmed,
+    );
+    if (!match?.[1] || !match[2]) continue;
+    const modeChar = match[1][0];
+    const entryPath = match[2].trim().replace(/\/+$/, '');
+    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
+      throw new Error(`Unsafe special file in zip archive: ${entryPath}`);
+    }
+    if (modeChar === 'l') {
+      symlinkPaths.push(entryPath);
+    }
+  }
+
+  for (const linkPath of symlinkPaths) {
+    const prefix = `${linkPath}/`;
+    for (const entry of entryNames) {
+      if (entry.startsWith(prefix)) {
+        throw new Error(
+          `Unsafe zip archive writes through symlink '${linkPath}' via entry '${entry}'`,
+        );
+      }
+    }
+  }
 }
 
 /**

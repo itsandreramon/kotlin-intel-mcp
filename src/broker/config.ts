@@ -14,6 +14,8 @@ export interface BrokerConfig {
   readonly requestTimeoutMs: number;
   readonly downloadAdditionalArtifacts: boolean;
   readonly offline: boolean;
+  readonly readOnly: boolean;
+  readonly auditLogPath?: string;
   readonly cacheDir: string;
   readonly configDir: string;
 }
@@ -30,6 +32,8 @@ interface RawConfigFile {
   requestTimeoutMs?: unknown;
   downloadAdditionalArtifacts?: unknown;
   offline?: unknown;
+  readOnly?: unknown;
+  auditLogPath?: unknown;
   cacheDir?: unknown;
 }
 
@@ -68,11 +72,16 @@ export function loadBrokerConfig(
     overrides.lspSha256 ??
     nonEmptyString(env['KOTLIN_INTEL_LSP_SHA256']) ??
     nonEmptyString(fileConfig.lspSha256);
+  const auditLogPath =
+    overrides.auditLogPath ??
+    nonEmptyString(env['KOTLIN_INTEL_AUDIT_LOG']) ??
+    nonEmptyString(fileConfig.auditLogPath);
 
   const base: BrokerConfig = {
     ...(lspPath !== undefined ? { lspPath } : {}),
     ...(lspVersion !== undefined ? { lspVersion } : {}),
     ...(lspSha256 !== undefined ? { lspSha256 } : {}),
+    ...(auditLogPath !== undefined ? { auditLogPath } : {}),
     preferRouter:
       overrides.preferRouter ??
       parseBooleanEnv(env['KOTLIN_INTEL_PREFER_ROUTER']) ??
@@ -105,6 +114,10 @@ export function loadBrokerConfig(
       overrides.offline ??
       parseBooleanEnv(env['KOTLIN_INTEL_OFFLINE']) ??
       booleanOrDefault(fileConfig.offline, false),
+    readOnly:
+      overrides.readOnly ??
+      parseBooleanEnv(env['KOTLIN_INTEL_READ_ONLY']) ??
+      booleanOrDefault(fileConfig.readOnly, false),
     cacheDir:
       overrides.cacheDir ??
       nonEmptyString(env['KOTLIN_INTEL_CACHE_DIR']) ??

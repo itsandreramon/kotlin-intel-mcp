@@ -1,4 +1,5 @@
 export type * from './engine/types.js';
+export { AuditLogger, type AuditCategory, type AuditEvent, type AuditOutcome } from './broker/audit.js';
 export { loadBrokerConfig, type BrokerConfig } from './broker/config.js';
 export { WorkspacePool, type EngineFactory } from './broker/pool.js';
 export { KotlinLspEngine } from './engine/kotlin-lsp/engine.js';
@@ -26,5 +27,9 @@ export {
   resolveFilePosition,
   type PositionInput,
 } from './workspace/position.js';
-export { createKotlinIntelMcpServer, startMcpStdioServer } from './mcp/server.js';
+export {
+  createKotlinIntelMcpServer,
+  startMcpStdioServer,
+  type McpServerOptions,
+} from './mcp/server.js';
 export { PACKAGE_VERSION } from './version.js';

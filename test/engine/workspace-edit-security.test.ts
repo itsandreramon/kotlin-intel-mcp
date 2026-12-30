@@ -18,8 +18,10 @@ import {
   assertNoEscapingSymlinks,
   assertSafeArchiveEntries,
   assertSafeTarVerboseListing,
+  assertSafeZipVerboseListing,
   getPinnedSha256,
 } from '../../src/engine/kotlin-lsp/installer.js';
+import { resolveFilePosition } from '../../src/workspace/position.js';
 
 const tempDirs: string[] = [];
 
@@ -50,6 +52,24 @@ describe('workspace edit boundary & archive security guards', () => {
               {
                 range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } },
                 newText: 'var',
+              },
+            ],
+          },
+        },
+        workspace,
+      ),
+    ).toThrow(/outside workspace root/);
+
+    // Nonexistent paths outside workspaceRoot must also fail uniformly with boundary error (no ENOENT leak).
+    const nonexistentOutside = path.join(outsideDir, 'DoesNotExist.kt');
+    expect(() =>
+      applyWorkspaceEditToDisk(
+        {
+          changes: {
+            [pathToFileURL(nonexistentOutside).href]: [
+              {
+                range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+                newText: 'x',
               },
             ],
           },
@@ -173,6 +193,42 @@ describe('workspace edit boundary & archive security guards', () => {
         '/tmp/unpack',
       ),
     ).toThrow(/Unsafe special file/);
+  });
+
+  it('rejects zip symlink-traversal chains and special files before extraction', () => {
+    expect(() =>
+      assertSafeZipVerboseListing(
+        [
+          '-rwxr-xr-x  3.0 unx  123 bx defN 26-Dec-01 00:00 kotlin-server/bin/intellij-server',
+          'lrwxr-xr-x  3.0 unx   12 tx stor 26-Dec-01 00:00 kotlin-server/lib/libfoo.dylib',
+        ],
+        ['kotlin-server/bin/intellij-server', 'kotlin-server/lib/libfoo.dylib'],
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSafeZipVerboseListing(
+        [
+          'lrwxr-xr-x  3.0 unx   10 tx stor 26-Dec-01 00:00 kotlin-server/escape',
+          '-rw-r--r--  3.0 unx   10 tx defN 26-Dec-01 00:00 kotlin-server/escape/pwned.txt',
+        ],
+        ['kotlin-server/escape', 'kotlin-server/escape/pwned.txt'],
+      ),
+    ).toThrow(/writes through symlink/);
+
+    expect(() =>
+      assertSafeZipVerboseListing(
+        ['prw-r--r--  3.0 unx    0 tx stor 26-Dec-01 00:00 kotlin-server/pipe'],
+        ['kotlin-server/pipe'],
+      ),
+    ).toThrow(/Unsafe special file/);
+  });
+
+  it('refuses reading non-regular files in resolveFilePosition when snapping symbols', () => {
+    const dir = makeTempDir('kt-sec-pos-dir-');
+    expect(() => resolveFilePosition({ path: dir, line: 1, symbol: 'Foo' })).toThrow(
+      /Not a regular file/,
+    );
   });
 
   it('enforces HTTPS and strict host allowlist on installer download URLs', () => {

@@ -1,6 +1,8 @@
 import * as fs from 'node:fs';
 import type { FilePosition } from '../engine/types.js';
 
+export const MAX_SOURCE_FILE_BYTES = 16 * 1024 * 1024; // 16 MiB
+
 export interface PositionInput {
   readonly path: string;
   readonly line: number;
@@ -13,15 +15,12 @@ export interface PositionInput {
  * so coding agents never suffer from off-by-one column counting errors.
  */
 export function resolveFilePosition(input: PositionInput): FilePosition {
-  if (!fs.existsSync(input.path)) {
-    throw new Error(`File not found: ${input.path}`);
-  }
   if (input.line < 1 || !Number.isInteger(input.line)) {
     throw new Error(`Invalid 1-based line number: ${input.line}`);
   }
 
   if (input.symbol && input.symbol.trim().length > 0) {
-    const content = fs.readFileSync(input.path, 'utf8');
+    const content = readRegularFileBounded(input.path, MAX_SOURCE_FILE_BYTES);
     const lines = content.split(/\r?\n/);
     const lineText = lines[input.line - 1];
     if (lineText === undefined) {
@@ -38,6 +37,10 @@ export function resolveFilePosition(input: PositionInput): FilePosition {
     return { path: input.path, line: input.line, column: resolvedCol };
   }
 
+  if (!fs.existsSync(input.path)) {
+    throw new Error(`File not found: ${input.path}`);
+  }
+
   if (input.column === undefined || !Number.isInteger(input.column) || input.column < 1) {
     throw new Error(
       `Provide either a 1-based 'column' or a 'symbol' name for ${input.path}:${input.line}.`,
@@ -45,6 +48,37 @@ export function resolveFilePosition(input: PositionInput): FilePosition {
   }
 
   return { path: input.path, line: input.line, column: input.column };
+}
+
+function readRegularFileBounded(filePath: string, maxBytes: number): string {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, 'r');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      throw new Error(`File not found: ${filePath}`);
+    }
+    if (code === 'EISDIR') {
+      throw new Error(`Not a regular file: ${filePath}`);
+    }
+    throw error;
+  }
+
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`Not a regular file: ${filePath}`);
+    }
+    if (stat.size > maxBytes) {
+      throw new Error(
+        `Refusing to read oversized file (${stat.size} bytes > ${maxBytes} bytes): ${filePath}`,
+      );
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**

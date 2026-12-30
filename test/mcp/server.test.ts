@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AuditLogger } from '../../src/broker/audit.js';
 import { loadBrokerConfig } from '../../src/broker/config.js';
 import { WorkspacePool } from '../../src/broker/pool.js';
 import type {
@@ -152,6 +153,84 @@ describe('createKotlinIntelMcpServer', () => {
         arguments: { path: path.join(repo.root, 'DoesNotExist.kt'), line: 1, column: 1 },
       });
       expect(missingRes.isError).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+      await pool.shutdownAll();
+    }
+  });
+
+  it('enforces readOnly mode and writes structured JSONL audit logs without leaking source contents', async () => {
+    const repo = createTempRepo();
+    const auditFile = path.join(repo.root, '.audit', 'events.jsonl');
+    const pool = new WorkspacePool(loadBrokerConfig(), {
+      enableIdleReaper: false,
+      engineFactory: async (ws) => new StubEngine(ws.root),
+    });
+
+    const server = createKotlinIntelMcpServer(pool, {
+      readOnly: true,
+      auditLogger: new AuditLogger(auditFile),
+    });
+    const client = new Client({ name: 'ro-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // Read-only hover and rename dry-run succeed
+      const hoverRes = await client.callTool({
+        name: 'kotlin_hover',
+        arguments: { path: repo.file, line: 2, symbol: 'computeTotal' },
+      });
+      expect(hoverRes.isError).toBeFalsy();
+
+      const previewRes = await client.callTool({
+        name: 'kotlin_rename',
+        arguments: { path: repo.file, line: 2, symbol: 'computeTotal', newName: 'sum', dryRun: true },
+      });
+      expect(previewRes.isError).toBeFalsy();
+
+      // Mutating tools and cache deletion are denied
+      const applyRes = await client.callTool({
+        name: 'kotlin_apply_code_action',
+        arguments: { path: repo.file, line: 2, title: 'Organize imports' },
+      });
+      expect(applyRes.isError).toBe(true);
+      expect((applyRes.content as Array<{ text: string }>)[0]?.text).toContain('read-only mode');
+
+      const renameApplyRes = await client.callTool({
+        name: 'kotlin_rename',
+        arguments: { path: repo.file, line: 2, symbol: 'computeTotal', newName: 'sum', dryRun: false },
+      });
+      expect(renameApplyRes.isError).toBe(true);
+      expect((renameApplyRes.content as Array<{ text: string }>)[0]?.text).toContain('read-only mode');
+
+      const clearRes = await client.callTool({
+        name: 'kotlin_workspace_status',
+        arguments: { path: repo.file, action: 'clear_cache' },
+      });
+      expect(clearRes.isError).toBe(true);
+      expect((clearRes.content as Array<{ text: string }>)[0]?.text).toContain('read-only mode');
+
+      // Verify append-only JSONL audit log recorded all 5 events accurately
+      const rawLog = fs.readFileSync(auditFile, 'utf8');
+      expect(rawLog).not.toContain('value * 2');
+      const lines = rawLog
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { tool: string; outcome: string; category: string });
+      expect(lines).toHaveLength(5);
+      expect(lines.map((e) => `${e.tool}:${e.outcome}`)).toEqual([
+        'kotlin_hover:allowed',
+        'kotlin_rename:allowed',
+        'kotlin_apply_code_action:denied',
+        'kotlin_rename:denied',
+        'kotlin_workspace_status:denied',
+      ]);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(auditFile).mode & 0o777).toBe(0o600);
+      }
     } finally {
       await client.close();
       await server.close();
