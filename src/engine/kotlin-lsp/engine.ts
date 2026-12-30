@@ -12,6 +12,7 @@ import {
   filePathToUri,
   uriToDisplayPath,
 } from '../../lsp/documentSync.js';
+import { WorkspaceWatcher, type WatchedBatch } from '../../lsp/watcher.js';
 import type { ResolvedWorkspace } from '../../workspace/resolver.js';
 import type {
   AppliedCodeActionResult,
@@ -176,6 +177,7 @@ export class KotlinLspEngine implements IntelEngine {
   private child: ChildProcessWithoutNullStreams | undefined;
   private connection: LspConnection | undefined;
   private docSync: DiskDocumentSync | undefined;
+  private watcher: WorkspaceWatcher | undefined;
   private usingRouter = false;
 
   private phase: WorkspacePhase = 'stopped';
@@ -281,7 +283,6 @@ export class KotlinLspEngine implements IntelEngine {
     const connection = new LspConnection(child.stdout, child.stdin);
     this.connection = connection;
     this.docSync = new DiskDocumentSync(connection);
-    this.docSync.snapshotBuildFiles(this.workspaceRoot);
 
     this.registerServerHandlers(connection);
 
@@ -314,9 +315,61 @@ export class KotlinLspEngine implements IntelEngine {
 
     connection.sendNotification('initialized', {});
 
+    this.startWatcherIfEnabled();
+
     // If the server already cached the workspace or doesn't emit workspaceImportState, promote to
     // ready once no import/progress events are active after a short grace window.
     this.scheduleIdleReadyCheck();
+  }
+
+  private startWatcherIfEnabled(): void {
+    this.watcher?.stop();
+    this.watcher = undefined;
+    if (!this.config.watchFiles) {
+      this.docSync?.snapshotBuildFiles(this.workspaceRoot);
+      return;
+    }
+
+    const watcher = new WorkspaceWatcher(this.workspaceRoot, {
+      onBatch: (batch) => this.handleWatchedBatch(batch),
+      onError: (err) => {
+        this.appendLog(`[watcher] Disabled after error (falling back to polling): ${err.message}`);
+        this.docSync?.snapshotBuildFiles(this.workspaceRoot);
+      },
+    });
+    if (watcher.start()) {
+      this.watcher = watcher;
+    } else {
+      this.docSync?.snapshotBuildFiles(this.workspaceRoot);
+    }
+  }
+
+  private handleWatchedBatch(batch: WatchedBatch): void {
+    if (!this.connection || this.connection.isClosed || !this.docSync) return;
+    if (this.phase !== 'ready') return;
+
+    const watchedChanges: Array<{ uri: string; type: number }> = [];
+
+    for (const sourceFile of batch.sourceFiles) {
+      this.docSync.syncIfOpen(sourceFile);
+      watchedChanges.push({
+        uri: filePathToUri(sourceFile),
+        type: fileExistsType(sourceFile),
+      });
+    }
+
+    for (const buildFile of batch.buildFiles) {
+      watchedChanges.push({
+        uri: filePathToUri(buildFile),
+        type: fileExistsType(buildFile),
+      });
+    }
+
+    if (watchedChanges.length > 0) {
+      this.connection.sendNotification('workspace/didChangeWatchedFiles', {
+        changes: watchedChanges,
+      });
+    }
   }
 
   async waitUntilReady(
@@ -388,6 +441,8 @@ export class KotlinLspEngine implements IntelEngine {
 
   async stop(): Promise<void> {
     this.clearIdleReadyTimer();
+    this.watcher?.stop();
+    this.watcher = undefined;
     this.phase = 'stopped';
     this.resolveReadyWaiters();
 
@@ -998,15 +1053,20 @@ export class KotlinLspEngine implements IntelEngine {
       throw new Error(status.error ?? 'kotlin-lsp entered an error state');
     }
 
-    // Notify the server if any Gradle/Maven build files changed since last query.
-    const changedBuildFiles = this.docSync!.detectChangedBuildFiles(this.workspaceRoot);
-    if (changedBuildFiles.length > 0 && this.connection && !this.connection.isClosed) {
-      this.connection.sendNotification('workspace/didChangeWatchedFiles', {
-        changes: changedBuildFiles.map((file) => ({
-          uri: filePathToUri(file),
-          type: fs.existsSync(file) ? 2 : 3,
-        })),
-      });
+    // When the native file watcher is active, flush any debounced events immediately instead of
+    // walking the workspace synchronously on every tool call. Fall back to polling otherwise.
+    if (this.watcher?.isActive()) {
+      this.watcher.flushNow();
+    } else {
+      const changedBuildFiles = this.docSync!.detectChangedBuildFiles(this.workspaceRoot);
+      if (changedBuildFiles.length > 0 && this.connection && !this.connection.isClosed) {
+        this.connection.sendNotification('workspace/didChangeWatchedFiles', {
+          changes: changedBuildFiles.map((file) => ({
+            uri: filePathToUri(file),
+            type: fileExistsType(file),
+          })),
+        });
+      }
     }
 
     if (!this.connection || this.connection.isClosed) {
@@ -1660,6 +1720,15 @@ function waitForProcessExit(
       resolve();
     });
   });
+}
+
+function fileExistsType(filePath: string): number {
+  try {
+    fs.accessSync(filePath, fs.constants.F_OK);
+    return 2; // LSP FileChangeType.Changed
+  } catch {
+    return 3; // LSP FileChangeType.Deleted
+  }
 }
 
 function sleep(ms: number): Promise<void> {

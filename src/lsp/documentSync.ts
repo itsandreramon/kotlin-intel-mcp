@@ -134,27 +134,39 @@ export class DiskDocumentSync {
     return { path: realPath, uri: existing.uri, version: existing.version, changed: true };
   }
 
+  /**
+   * Synchronizes a single file if it is currently open in the LSP session.
+   * Sends `didClose` if the file was deleted on disk, or `didChange` if its contents changed.
+   */
+  syncIfOpen(filePath: string): boolean {
+    const realPath = normalizeFilePath(filePath);
+    const existing = this.openDocs.get(realPath);
+    if (!existing) return false;
+
+    try {
+      const result = this.ensureSynced(realPath);
+      return result.changed;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.startsWith('File not found:')) {
+        this.openDocs.delete(realPath);
+        this.connection.sendNotification('textDocument/didClose', {
+          textDocument: { uri: existing.uri },
+        });
+        return true;
+      }
+      return false;
+    }
+  }
+
   /** Re-syncs every open document whose file changed or was deleted on disk. */
   syncAllOpenDocuments(): number {
     let changes = 0;
-    const deleted: string[] = [];
 
-    for (const [docPath, state] of this.openDocs) {
-      if (!fs.existsSync(docPath)) {
-        deleted.push(docPath);
-        this.connection.sendNotification('textDocument/didClose', {
-          textDocument: { uri: state.uri },
-        });
+    for (const docPath of [...this.openDocs.keys()]) {
+      if (this.syncIfOpen(docPath)) {
         changes += 1;
-        continue;
       }
-
-      const result = this.ensureSynced(docPath);
-      if (result.changed) changes += 1;
-    }
-
-    for (const docPath of deleted) {
-      this.openDocs.delete(docPath);
     }
 
     return changes;

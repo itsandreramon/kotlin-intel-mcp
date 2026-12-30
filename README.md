@@ -10,7 +10,7 @@ Register **one** global MCP server once across your coding agents. Agents simply
 - **Auto-detects JDK & Android SDK:** Reads `.kotlin-intel.json`, `local.properties` (`sdk.dir`), `gradle/gradle-daemon-jvm.properties`, `.sdkmanrc`, `.java-version`, `JAVA_HOME`, and `ANDROID_HOME` so Android/AGP sync works even from minimal agent shells.
 - **Shares one warm daemon per repo:** Launches JetBrains' official `kotlin-lsp` (`bin/intellij-server`) through its bundled native **`bin/lsp-router`** (`--multi-client --idle-timeout 20m`), so parallel agents share a single JVM and RocksDB index with zero lock conflicts.
 - **Bounds RAM safely across repos:** LRU workspace pool (`maxActiveWorkspaces = 3`, `idleTimeoutMs = 20m`) with in-flight reference counting so active tool calls are never evicted mid-request.
-- **Live disk sync & deterministic readiness:** Automatically sends `didOpen` / `didChange` / `didClose` from disk before every query and waits for both Gradle/Maven import (`intellij/workspaceImportState: FINISHED`) **and** background `Indexing` (`$/progress`), streaming MCP `notifications/progress` during cold imports.
+- **Proactive file watching & deterministic readiness:** In persistent MCP `serve` sessions, a native recursive OS file watcher (`watchFiles: true`, opt-out via `KOTLIN_INTEL_WATCH=false`) debounces Kotlin/Java/Gradle/Maven/Bazel edits in the background and proactively pushes `didChange` / `didClose` + `workspace/didChangeWatchedFiles` while the agent is still thinking — skipping per-request workspace directory scans while still verifying on-disk freshness before every query. Waits for both Gradle/Maven import (`intellij/workspaceImportState: FINISHED`) **and** background `Indexing` (`$/progress`), streaming MCP `notifications/progress` during cold imports.
 - **Agent-ergonomic & safe by default:** Supports `symbol` name snapping (eliminating LLM off-by-one column errors), MCP tool annotations (`readOnlyHint`, `destructiveHint`), `AbortSignal` → LSP `$/cancelRequest` cancellation, `dryRun: true` default on renames, and strict workspace-boundary + atomic-write enforcement on disk edits.
 - **Pluggable `IntelEngine` interface:** Phase 1 wraps `kotlin-lsp`; alternative engines (e.g., `analysis-api-standalone`) can plug in without changing any MCP tool or agent config.
 
@@ -24,7 +24,7 @@ JetBrains' [`kotlin-lsp`](https://github.com/Kotlin/kotlin-lsp) is the engine un
 | **Multi-repo routing** | Caller must pick root & manage per-repo connections | Single global server; auto-detects outer Gradle/Maven/Bazel root (`includeBuild` vs standalone `sample/`), LRU pool bounds RAM |
 | **Android / JDK setup** | Relies on caller's shell environment | Auto-detects JDK (`.sdkmanrc`, `gradle-daemon-jvm.properties`, `JAVA_HOME`) & Android SDK (`local.properties` `sdk.dir`, `ANDROID_HOME`) |
 | **Cold import & indexing race** | `workspaceImportState: FINISHED` fires before `Indexing` ends — pulling diagnostics too early silently returns `[]` | Gates readiness on **both** import and `Indexing` `$/progress` + streams MCP `notifications/progress` so clients don't time out |
-| **Agent disk edits** | Expects editor buffer `didOpen`/`didChange` notifications | Auto-syncs disk changes (`mtime` + SHA-256) before every query (~20–80ms warm) |
+| **Agent disk edits** | Expects editor buffer `didOpen`/`didChange` notifications | Native recursive file watcher proactively warms the daemon during edits (`serve`) + `mtime`/SHA-256 disk sync before every query (~20–80ms warm) |
 | **Position accuracy for LLMs** | 0-based `{ line, character }` — LLMs frequently miss columns by ±1–3 | 1-based positions + optional **`symbol` auto-snapping** (no column counting) |
 | **Output size & signal** | Verbose LSP JSON (`data.psi`, raw URIs, library symbols mixed in) | Compact relative-path text with source line previews, project symbols sorted ahead of JARs |
 | **Library decompilation** | Custom undocumented `executeCommand("decompile")` | First-class `kotlin_decompile` tool for `jar://` / `jrt://` URIs |
@@ -136,6 +136,7 @@ Optional global config at `~/.config/kotlin-intel-mcp/config.json` (or `KOTLIN_I
   "preferRouter": true,
   "autoDownload": true,
   "downloadAdditionalArtifacts": false,
+  "watchFiles": true,
   "readOnly": false,
   "auditLogPath": ""
 }

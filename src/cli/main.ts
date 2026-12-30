@@ -112,7 +112,11 @@ async function main(): Promise<void> {
 
   const jsonMode = hasAnyFlag(args, ['--json', '-j']);
   const readOnly = config.readOnly || hasAnyFlag(args, ['--read-only']);
-  const pool = new WorkspacePool(config, { enableIdleReaper: false });
+  // One-shot CLI commands exit immediately after one query; skip persistent OS file watchers.
+  const pool = new WorkspacePool(
+    { ...config, watchFiles: false },
+    { enableIdleReaper: false },
+  );
 
   try {
     await dispatchCliCommand(command, args.slice(1), pool, jsonMode, readOnly);

@@ -28,8 +28,11 @@ export {
   type PositionInput,
 } from './workspace/position.js';
 export {
-  createKotlinIntelMcpServer,
-  startMcpStdioServer,
-  type McpServerOptions,
-} from './mcp/server.js';
+  WorkspaceWatcher,
+  classifyWatchedRelativePath,
+  type WatchedBatch,
+  type WatchedFileKind,
+  type WorkspaceWatcherOptions,
+} from './lsp/watcher.js';
+export { createKotlinIntelMcpServer, startMcpStdioServer, type McpServerOptions } from './mcp/server.js';
 export { PACKAGE_VERSION } from './version.js';
