@@ -4,6 +4,10 @@ export { loadBrokerConfig, type BrokerConfig } from './broker/config.js';
 export { WorkspacePool, type EngineFactory } from './broker/pool.js';
 export { KotlinLspEngine } from './engine/kotlin-lsp/engine.js';
 export {
+  ImportWarningCollector,
+  extractImportWarnings,
+} from './engine/kotlin-lsp/importWarnings.js';
+export {
   buildSpawnSpec,
   resolveKotlinLspBinary,
   type ResolvedLspBinary,

@@ -38,6 +38,7 @@ import type {
   WorkspaceSymbolItem,
 } from '../types.js';
 import { buildSpawnSpec, type ResolvedLspBinary } from './binary.js';
+import { ImportWarningCollector } from './importWarnings.js';
 
 const LICENSE_EXIT_CODE = 7;
 const MAX_IMPORT_LOG_LINES = 200;
@@ -184,6 +185,7 @@ export class KotlinLspEngine implements IntelEngine {
   private indexDir: string | undefined;
   private lastError: string | undefined;
   private readonly recentImportLogs: string[] = [];
+  private readonly importWarningCollector = new ImportWarningCollector();
   private readonly publishedDiagnostics = new Map<string, LspDiagnostic[]>();
   private readonly activeProgressTokens = new Set<string>();
   private sawImportEvent = false;
@@ -206,12 +208,14 @@ export class KotlinLspEngine implements IntelEngine {
   }
 
   status(): WorkspaceStatus {
+    const warnings = this.importWarningCollector.warnings();
     return {
       workspaceRoot: this.workspaceRoot,
       engine: this.kind,
       phase: this.phase,
       ...(this.indexDir ? { indexDir: this.indexDir } : {}),
       ...(this.workspace.buildTool !== 'unknown' ? { buildTool: this.workspace.buildTool } : {}),
+      ...(warnings.length > 0 ? { importWarnings: warnings } : {}),
       recentImportLogs: [...this.recentImportLogs],
       ...(this.lastError ? { error: this.lastError } : {}),
     };
@@ -235,6 +239,7 @@ export class KotlinLspEngine implements IntelEngine {
     this.activeProgressTokens.clear();
     this.publishedDiagnostics.clear();
     this.recentImportLogs.length = 0;
+    this.importWarningCollector.reset();
 
     const spec = buildSpawnSpec(this.binary, {
       preferRouter: this.config.preferRouter,
@@ -493,6 +498,7 @@ export class KotlinLspEngine implements IntelEngine {
     this.phase = 'importing';
     this.sawImportEvent = false;
     this.importFinished = false;
+    this.importWarningCollector.reset();
     try {
       await conn.sendRequest(
         'workspace/executeCommand',
@@ -1115,12 +1121,16 @@ export class KotlinLspEngine implements IntelEngine {
       this.sawImportEvent = true;
       if (payload.started) {
         this.phase = 'importing';
+        this.importWarningCollector.reset();
         this.clearIdleReadyTimer();
       }
       if (typeof payload.message === 'string') {
         for (const line of payload.message.split(/\r?\n/)) {
           const trimmed = line.trim();
-          if (trimmed) this.appendLog(trimmed);
+          if (trimmed) {
+            this.appendLog(trimmed);
+            this.importWarningCollector.pushLine(trimmed);
+          }
         }
       }
       if (payload.failed) {
