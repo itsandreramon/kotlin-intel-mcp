@@ -25,6 +25,7 @@ export interface WorkspaceStatus {
   readonly phase: WorkspacePhase;
   readonly indexDir?: string;
   readonly buildTool?: string;
+  readonly importWarnings?: readonly string[];
   readonly recentImportLogs: readonly string[];
   readonly error?: string;
 }

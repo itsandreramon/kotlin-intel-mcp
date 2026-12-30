@@ -129,6 +129,7 @@ export function createKotlinIntelMcpServer(
       executeTool({ tool: 'kotlin_diagnostics', category: 'read', targets: paths }, async () => {
         const ctx = buildRequestContext(extra);
         const sections: string[] = [];
+        const announcedWorkspaces = new Set<string>();
         for (const filePath of paths) {
           const section = await pool.withEngineForPath(filePath, async ({ engine }) => {
             const results = await engine.getDiagnostics(
@@ -140,7 +141,10 @@ export function createKotlinIntelMcpServer(
               },
               ctx,
             );
-            return formatDiagnostics(results, engine.status());
+            const status = engine.status();
+            const firstForWorkspace = !announcedWorkspaces.has(status.workspaceRoot);
+            announcedWorkspaces.add(status.workspaceRoot);
+            return formatDiagnostics(results, firstForWorkspace ? status : undefined);
           });
           sections.push(section);
         }

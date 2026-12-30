@@ -24,6 +24,15 @@ export function formatDiagnostics(
     );
   }
 
+  if (status?.importWarnings && status.importWarnings.length > 0) {
+    lines.push(
+      `[workspace import had partial failures in ${status.workspaceRoot} — diagnostics for affected modules may be incomplete:]`,
+    );
+    for (const warning of status.importWarnings) {
+      lines.push(`- ${warning}`);
+    }
+  }
+
   let total = 0;
   for (const fileResult of results) {
     if (fileResult.diagnostics.length === 0) continue;
@@ -204,6 +213,12 @@ export function formatWorkspaceStatuses(statuses: readonly WorkspaceStatus[]): s
       if (status.buildTool) lines.push(`- buildTool: ${status.buildTool}`);
       if (status.indexDir) lines.push(`- indexDir: ${status.indexDir}`);
       if (status.error) lines.push(`- error: ${status.error}`);
+      if (status.importWarnings && status.importWarnings.length > 0) {
+        lines.push('- importWarnings:');
+        for (const warning of status.importWarnings) {
+          lines.push(`  - ${warning}`);
+        }
+      }
       if (status.recentImportLogs.length > 0) {
         const tail = status.recentImportLogs.slice(-8);
         lines.push('- recentLogs:');

@@ -5,6 +5,7 @@ import {
   formatDiagnostics,
   formatDocumentSymbols,
   formatLocations,
+  formatWorkspaceStatuses,
   formatWorkspaceSymbols,
 } from '../../src/mcp/formatters.js';
 
@@ -110,5 +111,27 @@ describe('MCP formatters', () => {
         changedFiles: ['src/Foo.kt'],
       }),
     ).toBe('Applied "Replace with dot call" — modified: src/Foo.kt');
+  });
+
+  it('surfaces partial workspace import warnings in diagnostics and status output', () => {
+    const status = {
+      workspaceRoot: '/repo',
+      engine: 'kotlin-lsp' as const,
+      phase: 'ready' as const,
+      buildTool: 'gradle',
+      importWarnings: [
+        '[LSP Kotlin Multiplatform import] Failed to build the model of :core — java.lang.IllegalArgumentException: missing dir',
+      ],
+      recentImportLogs: ['BUILD SUCCESSFUL in 1s', 'Workspace imported successfully'],
+    };
+
+    const diagOut = formatDiagnostics([{ path: 'core/src/Main.kt', diagnostics: [] }], status);
+    expect(diagOut).toContain('workspace import had partial failures in /repo');
+    expect(diagOut).toContain('Failed to build the model of :core');
+    expect(diagOut).toContain('No diagnostics found in core/src/Main.kt.');
+
+    const statusOut = formatWorkspaceStatuses([status]);
+    expect(statusOut).toContain('- importWarnings:');
+    expect(statusOut).toContain('Failed to build the model of :core');
   });
 });
