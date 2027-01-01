@@ -110,7 +110,7 @@ jobs:
             npm publish --access public --loglevel=verbose
           fi
       - name: Create Immutable GitHub Release with CycloneDX SBOM
-        if: !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
