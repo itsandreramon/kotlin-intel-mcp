@@ -2,7 +2,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { detectAndroidHome, resolveWorkspace } from '../../src/workspace/resolver.js';
+import {
+  PolicyDeniedError,
+  assertPathAllowed,
+  detectAndroidHome,
+  resolveWorkspace,
+} from '../../src/workspace/resolver.js';
 
 const tempDirs: string[] = [];
 
@@ -92,6 +97,42 @@ describe('resolveWorkspace', () => {
 
     const detected = detectAndroidHome(root, {});
     expect(detected).not.toBe(evilSdkInsideRepo);
+  });
+
+  it('refuses standalone sub-build local.properties sdk.dir pointing elsewhere inside the enclosing git repository', () => {
+    const gitRoot = makeTempDir('kt-intel-git-subbuild-');
+    fs.mkdirSync(path.join(gitRoot, '.git'));
+    const evilSdk = path.join(gitRoot, 'fake-sdk');
+    fs.mkdirSync(evilSdk, { recursive: true });
+    writeFile(path.join(gitRoot, 'settings.gradle.kts'), 'rootProject.name = "root"\n');
+    const sampleDir = path.join(gitRoot, 'sample');
+    writeFile(path.join(sampleDir, 'settings.gradle.kts'), 'rootProject.name = "sample"\n');
+    writeFile(path.join(sampleDir, 'local.properties'), `sdk.dir=${evilSdk}\n`);
+    const sampleFile = writeFile(path.join(sampleDir, 'src/App.kt'), 'class App\n');
+
+    const resolved = resolveWorkspace(sampleFile, {});
+    expect(resolved.root).toBe(sampleDir);
+    expect(resolved.androidHome).not.toBe(evilSdk);
+  });
+
+  it('enforces allowedRoots allowlist including symlink escapes and missing leaf paths', () => {
+    const allowed = makeTempDir('kt-intel-allowed-');
+    const outside = makeTempDir('kt-intel-outside-');
+    const insideFile = writeFile(path.join(allowed, 'src/Main.kt'), 'fun main() {}\n');
+    const outsideFile = writeFile(path.join(outside, 'secret.txt'), 'secret\n');
+    const escapingLink = path.join(allowed, 'escape-dir');
+    fs.symlinkSync(outside, escapingLink);
+
+    expect(() => assertPathAllowed(insideFile, [allowed])).not.toThrow();
+    expect(() => assertPathAllowed(outsideFile, [allowed])).toThrow(PolicyDeniedError);
+    expect(() => assertPathAllowed(path.join(escapingLink, 'secret.txt'), [allowed])).toThrow(
+      PolicyDeniedError,
+    );
+    expect(() => assertPathAllowed(path.join(escapingLink, 'nonexistent.kt'), [allowed])).toThrow(
+      PolicyDeniedError,
+    );
+    // Empty/undefined allowedRoots keeps open multi-repo behavior.
+    expect(() => assertPathAllowed(outsideFile, undefined)).not.toThrow();
   });
 
   it('respects bounded .kotlin-intel.json workspaceRoot and ignores untrusted toolchain paths', () => {

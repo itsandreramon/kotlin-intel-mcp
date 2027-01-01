@@ -8,6 +8,7 @@ import { WorkspacePool } from '../broker/pool.js';
 import type { DiagnosticSeverity, RequestContext } from '../engine/types.js';
 import { PACKAGE_VERSION } from '../version.js';
 import { resolveFilePosition } from '../workspace/position.js';
+import { PolicyDeniedError } from '../workspace/resolver.js';
 import {
   formatAppliedCodeAction,
   formatCallHierarchy,
@@ -72,8 +73,6 @@ export interface McpServerOptions {
   readonly auditLogger?: AuditLogger;
 }
 
-class PolicyDeniedError extends Error {}
-
 export function createKotlinIntelMcpServer(
   pool: WorkspacePool,
   options: McpServerOptions = {},
@@ -127,6 +126,9 @@ export function createKotlinIntelMcpServer(
     },
     async ({ paths, severity, includeRelated, waitForReadyMs }, extra) =>
       executeTool({ tool: 'kotlin_diagnostics', category: 'read', targets: paths }, async () => {
+        for (const filePath of paths) {
+          pool.assertAllowedPath(filePath);
+        }
         const ctx = buildRequestContext(extra);
         const sections: string[] = [];
         const announcedWorkspaces = new Set<string>();
@@ -163,6 +165,7 @@ export function createKotlinIntelMcpServer(
     },
     async ({ path: filePath, line, column, symbol }, extra) =>
       executeTool({ tool: 'kotlin_hover', category: 'read', targets: [filePath] }, async () => {
+        pool.assertAllowedPath(filePath);
         const pos = resolveFilePosition({
           path: filePath,
           line,
@@ -190,6 +193,7 @@ export function createKotlinIntelMcpServer(
       executeTool(
         { tool: 'kotlin_definition', category: 'read', targets: [filePath] },
         async () => {
+          pool.assertAllowedPath(filePath);
           const pos = resolveFilePosition({
             path: filePath,
             line,
@@ -220,6 +224,7 @@ export function createKotlinIntelMcpServer(
       executeTool(
         { tool: 'kotlin_type_definition', category: 'read', targets: [filePath] },
         async () => {
+          pool.assertAllowedPath(filePath);
           const pos = resolveFilePosition({
             path: filePath,
             line,
@@ -254,6 +259,7 @@ export function createKotlinIntelMcpServer(
       executeTool(
         { tool: 'kotlin_implementations', category: 'read', targets: [filePath] },
         async () => {
+          pool.assertAllowedPath(filePath);
           const pos = resolveFilePosition({
             path: filePath,
             line,
@@ -292,6 +298,7 @@ export function createKotlinIntelMcpServer(
       executeTool(
         { tool: 'kotlin_references', category: 'read', targets: [filePath] },
         async () => {
+          pool.assertAllowedPath(filePath);
           const pos = resolveFilePosition({
             path: filePath,
             line,
@@ -453,6 +460,7 @@ export function createKotlinIntelMcpServer(
               'Write operations are disabled in read-only mode (--read-only / KOTLIN_INTEL_READ_ONLY). Pass dryRun=true to preview.',
             );
           }
+          pool.assertAllowedPath(filePath);
           const pos = resolveFilePosition({
             path: filePath,
             line,
@@ -534,6 +542,7 @@ export function createKotlinIntelMcpServer(
           detail: direction,
         },
         async () => {
+          pool.assertAllowedPath(filePath);
           const pos = resolveFilePosition({
             path: filePath,
             line,

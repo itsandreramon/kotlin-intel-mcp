@@ -138,7 +138,8 @@ Optional global config at `~/.config/kotlin-intel-mcp/config.json` (or `KOTLIN_I
   "downloadAdditionalArtifacts": false,
   "watchFiles": true,
   "readOnly": false,
-  "auditLogPath": ""
+  "auditLogPath": "",
+  "allowedRoots": []
 }
 ```
 

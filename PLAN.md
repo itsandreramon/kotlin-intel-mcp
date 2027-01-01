@@ -1,7 +1,7 @@
 # `kotlin-intel-mcp` — Invisible Multi-Repo IntelliJ Code Intelligence for Coding Agents
 
 **Date:** 2026-12-30  
-**Repository:** `https://github.com/itsandreramon/kotlin-intel-mcp` (private)  
+**Repository:** `https://github.com/itsandreramon/kotlin-intel-mcp` (public)  
 **Stack:** TypeScript (Node 26+, ESM, strict mode), `@modelcontextprotocol/sdk`, JSON-RPC 2.0 over stdio  
 
 ---

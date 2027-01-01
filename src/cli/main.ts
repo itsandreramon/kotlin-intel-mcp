@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs';
-import { loadBrokerConfig } from '../broker/config.js';
+import { loadBrokerConfig, parseAllowedRootsList } from '../broker/config.js';
 import { WorkspacePool } from '../broker/pool.js';
 import {
   checkKotlinLspUpdate,
@@ -26,6 +26,7 @@ import { resolveFilePosition } from '../workspace/position.js';
 import {
   hasAnyFlag,
   positionalArgs,
+  readAllFlags,
   readAnyFlag,
   resolveCliCommand,
   type CanonicalCliCommand,
@@ -44,9 +45,11 @@ async function main(): Promise<void> {
     const serveArgs = args.slice(1);
     const readOnlyFlag = hasAnyFlag(serveArgs, ['--read-only']);
     const auditLogPath = readAnyFlag(serveArgs, ['--audit-log']);
+    const allowedRoots = parseAllowedRootsList(readAllFlags(serveArgs, ['--allowed-roots']));
     await startMcpStdioServer({
       ...(readOnlyFlag ? { readOnly: true } : {}),
       ...(auditLogPath ? { auditLogPath } : {}),
+      ...(allowedRoots ? { allowedRoots } : {}),
     });
     return;
   }
@@ -61,7 +64,10 @@ async function main(): Promise<void> {
     return;
   }
 
-  const config = loadBrokerConfig();
+  const cliAllowedRoots = parseAllowedRootsList(readAllFlags(args.slice(1), ['--allowed-roots']));
+  const config = loadBrokerConfig({
+    ...(cliAllowedRoots ? { allowedRoots: cliAllowedRoots } : {}),
+  });
 
   if (command === 'setup') {
     if (args.includes('--check')) {
@@ -136,8 +142,9 @@ async function dispatchCliCommand(
     case 'diagnostics': {
       const severity = (readAnyFlag(rest, ['--severity']) ?? 'hint') as DiagnosticSeverity;
       const includeRelated = rest.includes('--related');
-      const files = positionalArgs(rest, ['--severity']);
+      const files = positionalArgs(rest, ['--severity', '--allowed-roots']);
       if (files.length === 0) throw new Error('Usage: kti diag <file...> [--severity <lvl>]');
+      for (const f of files) pool.assertAllowedPath(f);
       await pool.withEngineForPath(files[0]!, async ({ engine }) => {
         const results = await engine.getDiagnostics(files, {
           minSeverity: severity,
@@ -149,7 +156,7 @@ async function dispatchCliCommand(
     }
 
     case 'hover': {
-      const pos = parsePositionArgs(rest, 'hover');
+      const pos = parsePositionArgs(rest, 'hover', pool);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getHover(pos);
         output(jsonMode, result, () => formatHover(result, pos));
@@ -158,7 +165,7 @@ async function dispatchCliCommand(
     }
 
     case 'definition': {
-      const pos = parsePositionArgs(rest, 'def');
+      const pos = parsePositionArgs(rest, 'def', pool);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getDefinitions(pos);
         output(jsonMode, result, () =>
@@ -169,7 +176,7 @@ async function dispatchCliCommand(
     }
 
     case 'type-definition': {
-      const pos = parsePositionArgs(rest, 'tdef');
+      const pos = parsePositionArgs(rest, 'tdef', pool);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getTypeDefinitions(pos);
         output(jsonMode, result, () =>
@@ -183,7 +190,7 @@ async function dispatchCliCommand(
     }
 
     case 'implementations': {
-      const pos = parsePositionArgs(rest, 'impl');
+      const pos = parsePositionArgs(rest, 'impl', pool);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getImplementations(pos);
         output(jsonMode, result, () =>
@@ -198,7 +205,7 @@ async function dispatchCliCommand(
 
     case 'references': {
       const includeDecl = rest.includes('--include-declaration');
-      const pos = parsePositionArgs(rest, 'refs');
+      const pos = parsePositionArgs(rest, 'refs', pool);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getReferences(pos, includeDecl);
         output(jsonMode, result, () =>
@@ -209,7 +216,7 @@ async function dispatchCliCommand(
     }
 
     case 'symbols': {
-      const pos = positionalArgs(rest, ['--limit', '-l']);
+      const pos = positionalArgs(rest, ['--limit', '-l', '--allowed-roots']);
       const limit = Number.parseInt(readAnyFlag(rest, ['--limit', '-l']) ?? '50', 10);
       const target = pos[0];
       const query = pos[1];
@@ -231,7 +238,7 @@ async function dispatchCliCommand(
 
     case 'actions': {
       const applyTitle = readAnyFlag(rest, ['--apply', '-a']);
-      const pos = positionalArgs(rest, ['--apply', '-a']);
+      const pos = positionalArgs(rest, ['--apply', '-a', '--allowed-roots']);
       const filePath = pos[0];
       const rangeToken = pos[1];
       if (!filePath || !rangeToken) {
@@ -263,7 +270,7 @@ async function dispatchCliCommand(
     case 'rename': {
       const apply = hasAnyFlag(rest, ['--apply', '-a']);
       const symbol = readAnyFlag(rest, ['--symbol', '-s']);
-      const posArgs = positionalArgs(rest, ['--symbol', '-s']);
+      const posArgs = positionalArgs(rest, ['--symbol', '-s', '--allowed-roots']);
       const filePath = posArgs[0];
       const coord = posArgs[1];
       const newName = posArgs[2];
@@ -272,6 +279,7 @@ async function dispatchCliCommand(
           'Usage: kti ren <file> <line[:col]> <newName> [-s|--symbol <name>] [-a|--apply]',
         );
       }
+      pool.assertAllowedPath(filePath);
       const pos = resolveCoord(filePath, coord, symbol);
       if (apply && readOnly) {
         throw new Error(
@@ -287,7 +295,7 @@ async function dispatchCliCommand(
 
     case 'decompile': {
       const maxLines = Number.parseInt(readAnyFlag(rest, ['--max-lines']) ?? '400', 10);
-      const pos = positionalArgs(rest, ['--max-lines']);
+      const pos = positionalArgs(rest, ['--max-lines', '--allowed-roots']);
       const workspacePath = pos[0];
       const uri = pos[1];
       if (!workspacePath || !uri) {
@@ -304,7 +312,7 @@ async function dispatchCliCommand(
       const direction = (readAnyFlag(rest, ['--direction', '-d']) ?? 'incoming') as
         | 'incoming'
         | 'outgoing';
-      const pos = parsePositionArgs(rest, 'calls', ['--direction', '-d']);
+      const pos = parsePositionArgs(rest, 'calls', pool, ['--direction', '-d']);
       await pool.withEngineForPath(pos.path, async ({ engine }) => {
         const result = await engine.getCallHierarchy(pos, direction);
         output(jsonMode, result, () => formatCallHierarchy(result, direction));
@@ -313,7 +321,7 @@ async function dispatchCliCommand(
     }
 
     case 'status': {
-      const pos = positionalArgs(rest, []);
+      const pos = positionalArgs(rest, ['--allowed-roots']);
       const target = pos[0] ?? process.cwd();
       await pool.withEngineForPath(target, async ({ engine }) => {
         const st = await engine.waitUntilReady();
@@ -323,7 +331,7 @@ async function dispatchCliCommand(
     }
 
     case 'reload': {
-      const pos = positionalArgs(rest, []);
+      const pos = positionalArgs(rest, ['--allowed-roots']);
       const target = pos[0] ?? process.cwd();
       await pool.withEngineForPath(target, async ({ engine }) => {
         const st = await engine.reloadWorkspace();
@@ -340,15 +348,17 @@ async function dispatchCliCommand(
 function parsePositionArgs(
   args: readonly string[],
   cmdName: string,
+  pool: WorkspacePool,
   extraFlagsWithValue: readonly string[] = [],
 ): { path: string; line: number; column: number } {
   const symbol = readAnyFlag(args, ['--symbol', '-s']);
-  const pos = positionalArgs(args, ['--symbol', '-s', ...extraFlagsWithValue]);
+  const pos = positionalArgs(args, ['--symbol', '-s', '--allowed-roots', ...extraFlagsWithValue]);
   const filePath = pos[0];
   const coord = pos[1];
   if (!filePath || !coord) {
     throw new Error(`Usage: kti ${cmdName} <file> <line[:col]> [-s|--symbol <name>]`);
   }
+  pool.assertAllowedPath(filePath);
   return resolveCoord(filePath, coord, symbol);
 }
 
@@ -380,7 +390,8 @@ function printHelp(): void {
   console.log(`kti (kotlin-intel-mcp) v${PACKAGE_VERSION} — Invisible multi-repo IntelliJ/K2 Kotlin intelligence
 
 Usage:
-  kti [serve] [--read-only] [--audit-log <path>]          Start MCP server over stdio
+  kti [serve] [--read-only] [--audit-log <path>] [--allowed-roots <dirs>]
+                                                          Start MCP server over stdio
   kti setup [--check | --update]                          Check, verify, or update kotlin-lsp
   kti diag|diagnostics <file...> [--severity <lvl>]       Run IntelliJ diagnostics & inspections
   kti hov|hover <file> <line[:col]> [-s <name>]           Get inferred type & KDoc
@@ -404,6 +415,7 @@ Flags:
   -j, --json                                              Output raw structured JSON
   --read-only                                             Disable write & cache-clear operations
   --audit-log <path>                                      Append structured JSONL audit events
+  --allowed-roots <dirs>                                  Restrict access to colon/semicolon-separated root dirs (repeatable)
   -v, --version                                           Print version
   -h, --help                                              Show this help
 `);

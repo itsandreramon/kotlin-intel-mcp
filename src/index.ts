@@ -20,6 +20,8 @@ export {
   ensureKotlinLspInstalled,
 } from './engine/kotlin-lsp/installer.js';
 export {
+  PolicyDeniedError,
+  assertPathAllowed,
   detectAndroidHome,
   detectJavaHome,
   resolveWorkspace,

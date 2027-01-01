@@ -2,7 +2,11 @@ import type { IntelEngine, WorkspaceStatus } from '../engine/types.js';
 import { KotlinLspEngine } from '../engine/kotlin-lsp/engine.js';
 import { ensureKotlinLspInstalled } from '../engine/kotlin-lsp/installer.js';
 import type { ResolvedLspBinary } from '../engine/kotlin-lsp/binary.js';
-import { resolveWorkspace, type ResolvedWorkspace } from '../workspace/resolver.js';
+import {
+  assertPathAllowed,
+  resolveWorkspace,
+  type ResolvedWorkspace,
+} from '../workspace/resolver.js';
 import type { BrokerConfig } from './config.js';
 
 export type EngineFactory = (workspace: ResolvedWorkspace) => Promise<IntelEngine>;
@@ -72,8 +76,14 @@ export class WorkspacePool {
     return { engine: entry.engine, workspace: entry.workspace };
   }
 
+  assertAllowedPath(targetPath: string): void {
+    assertPathAllowed(targetPath, this.config.allowedRoots);
+  }
+
   private async acquireEntry(targetPath: string): Promise<PoolEntry> {
+    this.assertAllowedPath(targetPath);
     const workspace = resolveWorkspace(targetPath);
+    this.assertAllowedPath(workspace.root);
     let entry = this.entries.get(workspace.root);
 
     if (entry && entry.engine.status().phase !== 'stopped') {

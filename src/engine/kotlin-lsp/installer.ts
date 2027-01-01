@@ -431,30 +431,40 @@ export function assertSafeZipVerboseListing(
   const symlinkPaths: string[] = [];
   for (const line of zipInfoLines) {
     const trimmed = line.trim();
-    const match = /^([bcpld-][rwxstST-]{9})\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(
+    const match = /^([bcplsLd-][rwxstST-]{9})\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(
       trimmed,
     );
     if (!match?.[1] || !match[2]) continue;
     const modeChar = match[1][0];
-    const entryPath = match[2].trim().replace(/\/+$/, '');
-    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
+    const entryPath = normalizeArchiveEntryPath(match[2]);
+    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p' || modeChar === 's') {
       throw new Error(`Unsafe special file in zip archive: ${entryPath}`);
     }
-    if (modeChar === 'l') {
+    if (modeChar === 'l' && entryPath.length > 0) {
       symlinkPaths.push(entryPath);
     }
   }
 
+  const normalizedEntries = entryNames.map((entry) => ({
+    raw: entry,
+    normalized: normalizeArchiveEntryPath(entry),
+  }));
+
   for (const linkPath of symlinkPaths) {
     const prefix = `${linkPath}/`;
-    for (const entry of entryNames) {
-      if (entry.startsWith(prefix)) {
+    for (const entry of normalizedEntries) {
+      if (entry.normalized.startsWith(prefix)) {
         throw new Error(
-          `Unsafe zip archive writes through symlink '${linkPath}' via entry '${entry}'`,
+          `Unsafe zip archive writes through symlink '${linkPath}' via entry '${entry.raw}'`,
         );
       }
     }
   }
+}
+
+function normalizeArchiveEntryPath(raw: string): string {
+  const posix = raw.trim().replace(/\\/g, '/');
+  return path.posix.normalize(posix).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
 }
 
 /**
@@ -468,7 +478,7 @@ export function assertSafeTarVerboseListing(
   const resolvedDest = path.resolve(destDir);
   for (const line of lines) {
     const modeChar = line[0];
-    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p') {
+    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p' || modeChar === 's') {
       throw new Error(`Unsafe special file in tar archive: ${line}`);
     }
     if (modeChar === 'l' || modeChar === 'h') {

@@ -17,12 +17,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
-      contents: write
-      id-token: write
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      should_publish: ${{ steps.version.outputs.should_publish }}
+      already_published: ${{ steps.version.outputs.already_published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,8 +33,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-          cache: npm
-          cache-dependency-path: npm-shrinkwrap.json
       - name: Check whether package.json version is already published on npm
         id: version
         env:
@@ -68,8 +69,26 @@ jobs:
               process.exit(1);
             });
           '
+
+  publish:
+    needs: check
+    if: needs.check.outputs.should_publish == 'true'
+    environment: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: npm-shrinkwrap.json
       - name: Install dependencies and verify
-        if: steps.version.outputs.should_publish == 'true'
         run: |
           npm ci --ignore-scripts
           npm run verify:lockfile
@@ -82,7 +101,6 @@ jobs:
           npm run build
           npm test
       - name: Publish via npm Trusted Publishing (OIDC)
-        if: steps.version.outputs.should_publish == 'true'
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
@@ -91,11 +109,11 @@ jobs:
           else
             npm publish --access public --loglevel=verbose
           fi
-      - name: Create GitHub Release with CycloneDX SBOM
-        if: steps.version.outputs.should_publish == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+      - name: Create Immutable GitHub Release with CycloneDX SBOM
+        if: !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           TAG="v${VERSION}"
           if gh release view "$TAG" >/dev/null 2>&1; then

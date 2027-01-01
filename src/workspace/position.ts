@@ -31,7 +31,7 @@ export function resolveFilePosition(input: PositionInput): FilePosition {
     const resolvedCol = findSymbolColumnOnLine(lineText, input.symbol.trim(), input.column);
     if (resolvedCol === undefined) {
       throw new Error(
-        `Symbol '${input.symbol}' not found on ${input.path}:${input.line} (${lineText.trim()}).`,
+        `Symbol '${input.symbol}' not found on ${input.path}:${input.line}.`,
       );
     }
     return { path: input.path, line: input.line, column: resolvedCol };

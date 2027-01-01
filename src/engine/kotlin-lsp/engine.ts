@@ -1618,6 +1618,22 @@ export function isSafeCacheDirToDelete(
     allowedParents.push(path.join(xdgCache, 'JetBrains', 'IntelliJServer'));
   }
 
+  const canonicalManagedBinaries = (() => {
+    const binariesDir = path.join(brokerCacheDir, 'kotlin-lsp');
+    try {
+      return fs.realpathSync.native(binariesDir);
+    } catch {
+      return path.resolve(binariesDir);
+    }
+  })();
+  const relToManagedBinaries = path.relative(canonicalManagedBinaries, canonicalTarget);
+  if (
+    relToManagedBinaries === '' ||
+    (!relToManagedBinaries.startsWith('..') && !path.isAbsolute(relToManagedBinaries))
+  ) {
+    return false;
+  }
+
   for (const parent of allowedParents) {
     const canonicalParent = (() => {
       try {

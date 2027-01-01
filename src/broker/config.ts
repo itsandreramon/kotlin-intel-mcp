@@ -17,6 +17,7 @@ export interface BrokerConfig {
   readonly readOnly: boolean;
   readonly watchFiles: boolean;
   readonly auditLogPath?: string;
+  readonly allowedRoots?: readonly string[];
   readonly cacheDir: string;
   readonly configDir: string;
 }
@@ -36,6 +37,7 @@ interface RawConfigFile {
   readOnly?: unknown;
   watchFiles?: unknown;
   auditLogPath?: unknown;
+  allowedRoots?: unknown;
   cacheDir?: unknown;
 }
 
@@ -78,12 +80,17 @@ export function loadBrokerConfig(
     overrides.auditLogPath ??
     nonEmptyString(env['KOTLIN_INTEL_AUDIT_LOG']) ??
     nonEmptyString(fileConfig.auditLogPath);
+  const allowedRoots =
+    normalizeAllowedRoots(overrides.allowedRoots) ??
+    parseAllowedRootsEnv(env['KOTLIN_INTEL_ALLOWED_ROOTS']) ??
+    parseAllowedRootsConfig(fileConfig.allowedRoots);
 
   const base: BrokerConfig = {
     ...(lspPath !== undefined ? { lspPath } : {}),
     ...(lspVersion !== undefined ? { lspVersion } : {}),
     ...(lspSha256 !== undefined ? { lspSha256 } : {}),
     ...(auditLogPath !== undefined ? { auditLogPath } : {}),
+    ...(allowedRoots !== undefined ? { allowedRoots } : {}),
     preferRouter:
       overrides.preferRouter ??
       parseBooleanEnv(env['KOTLIN_INTEL_PREFER_ROUTER']) ??
@@ -171,4 +178,33 @@ function parsePositiveIntEnv(value: string | undefined): number | undefined {
 
 function positiveIntOrDefault(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+export function parseAllowedRootsList(rawValues: readonly string[]): string[] | undefined {
+  const roots: string[] = [];
+  for (const raw of rawValues) {
+    for (const part of raw.split(path.delimiter)) {
+      const trimmed = part.trim();
+      if (trimmed.length > 0) {
+        roots.push(path.resolve(trimmed));
+      }
+    }
+  }
+  return roots.length > 0 ? roots : undefined;
+}
+
+function normalizeAllowedRoots(value: readonly string[] | undefined): string[] | undefined {
+  if (!value) return undefined;
+  return parseAllowedRootsList(value);
+}
+
+function parseAllowedRootsEnv(value: string | undefined): string[] | undefined {
+  if (!value) return undefined;
+  return parseAllowedRootsList([value]);
+}
+
+function parseAllowedRootsConfig(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const strings = value.filter((item): item is string => typeof item === 'string');
+  return parseAllowedRootsList(strings);
 }

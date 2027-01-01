@@ -39,17 +39,22 @@ describe('resolveFilePosition & findSymbolColumnOnLine', () => {
     expect(pos).toEqual({ path: file, line: 2, column: 5 });
   });
 
-  it('throws clear errors for missing files, out-of-bounds lines, or missing symbols', () => {
-    const file = makeTempFile('val a = 1\n');
+  it('throws clear errors for missing files, out-of-bounds lines, or missing symbols without leaking file contents', () => {
+    const file = makeTempFile('val apiKey = "TOP_SECRET_TOKEN_VALUE"\n');
     expect(() => resolveFilePosition({ path: `${file}.nope`, line: 1, column: 1 })).toThrow(
       /File not found/,
     );
-    expect(() => resolveFilePosition({ path: file, line: 99, symbol: 'a' })).toThrow(
+    expect(() => resolveFilePosition({ path: file, line: 99, symbol: 'apiKey' })).toThrow(
       /out of bounds/,
     );
-    expect(() => resolveFilePosition({ path: file, line: 1, symbol: 'missing' })).toThrow(
-      /not found on/,
-    );
+    let missingErr = '';
+    try {
+      resolveFilePosition({ path: file, line: 1, symbol: 'missing' });
+    } catch (error) {
+      missingErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(missingErr).toMatch(/not found on/);
+    expect(missingErr).not.toContain('TOP_SECRET_TOKEN_VALUE');
     expect(() => resolveFilePosition({ path: file, line: 1 })).toThrow(/Provide either/);
   });
 });
