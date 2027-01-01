@@ -60,7 +60,8 @@ jobs:
           git checkout -b "$BRANCH"
           git add src/engine/kotlin-lsp/installer.ts
           git commit -m "chore: bump pinned kotlin-lsp from ${OLD_VERSION} to ${NEW_VERSION}"
-          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${BRANCH}"
+          gh auth setup-git
+          git push --force origin "HEAD:${BRANCH}"
 
           EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$EXISTING" ]; then

@@ -77,8 +77,43 @@ function isNewerSemver(candidate, current) {
 
 function writeGithubOutputs(filePath, outputs) {
   if (!filePath) return;
-  const lines = Object.entries(outputs).map(([k, v]) => `${k}=${v}`);
+  const lines = Object.entries(outputs).map(([k, v]) => {
+    if (!/^[A-Za-z0-9_]+$/.test(k)) {
+      throw new Error(`Invalid GITHUB_OUTPUT key: ${k}`);
+    }
+    const text = String(v);
+    if (/[\r\n\0]/.test(text)) {
+      throw new Error(`Refusing multiline/control value for GITHUB_OUTPUT key '${k}'`);
+    }
+    return `${k}=${text}`;
+  });
   fs.appendFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+}
+
+function sanitizeIsoTimestamp(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeReleaseUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'github.com' &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.pathname.startsWith('/Kotlin/kotlin-lsp/releases/')
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    // Fall through to empty string.
+  }
+  return '';
 }
 
 async function fetchLatestRelease() {
@@ -106,8 +141,8 @@ async function fetchLatestRelease() {
   return {
     version: match[1],
     tag: rawTag,
-    publishedAt: typeof data.published_at === 'string' ? data.published_at : '',
-    htmlUrl: typeof data.html_url === 'string' ? data.html_url : '',
+    publishedAt: sanitizeIsoTimestamp(data.published_at),
+    htmlUrl: sanitizeReleaseUrl(data.html_url),
   };
 }
 

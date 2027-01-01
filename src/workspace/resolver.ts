@@ -4,6 +4,33 @@ import * as path from 'node:path';
 
 export type BuildToolKind = 'gradle' | 'maven' | 'bazel' | 'unknown';
 
+export class PolicyDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PolicyDeniedError';
+  }
+}
+
+export function assertPathAllowed(
+  targetPath: string,
+  allowedRoots?: readonly string[],
+): void {
+  if (!allowedRoots || allowedRoots.length === 0) return;
+
+  const canonicalTarget = canonicalizePathWithMissingLeaf(path.resolve(targetPath));
+  for (const root of allowedRoots) {
+    const canonicalRoot = canonicalizePathWithMissingLeaf(path.resolve(root));
+    const rel = path.relative(canonicalRoot, canonicalTarget);
+    if (!isRelativeOutside(rel)) {
+      return;
+    }
+  }
+
+  throw new PolicyDeniedError(
+    `Path '${targetPath}' is outside configured allowedRoots (--allowed-roots / KOTLIN_INTEL_ALLOWED_ROOTS).`,
+  );
+}
+
 export interface ResolvedWorkspace {
   readonly root: string;
   readonly buildTool: BuildToolKind;
@@ -47,7 +74,7 @@ export function resolveWorkspace(
       const explicitRoot = resolveBoundedWorkspaceRoot(dir, override.workspaceRoot, boundary);
       const candidate = detectBuildCandidate(explicitRoot);
       const javaHome = detectJavaHome(explicitRoot, env);
-      const androidHome = detectAndroidHome(explicitRoot, env);
+      const androidHome = detectAndroidHome(explicitRoot, env, boundary);
       return {
         root: explicitRoot,
         buildTool: candidate?.buildTool ?? 'unknown',
@@ -66,7 +93,7 @@ export function resolveWorkspace(
   if (gradleSettings.length > 0) {
     const chosen = chooseGradleRoot(gradleSettings);
     const javaHome = detectJavaHome(chosen.dir, env);
-    const androidHome = detectAndroidHome(chosen.dir, env);
+    const androidHome = detectAndroidHome(chosen.dir, env, gitRoot ?? chosen.dir);
     return {
       root: chosen.dir,
       buildTool: 'gradle',
@@ -111,7 +138,11 @@ export function resolveWorkspace(
     const standaloneGradle = detectGradleBuildOnly(dir);
     if (standaloneGradle) {
       const javaHome = detectJavaHome(standaloneGradle.dir, env);
-      const androidHome = detectAndroidHome(standaloneGradle.dir, env);
+      const androidHome = detectAndroidHome(
+        standaloneGradle.dir,
+        env,
+        gitRoot ?? standaloneGradle.dir,
+      );
       return {
         root: standaloneGradle.dir,
         buildTool: 'gradle',
@@ -199,6 +230,7 @@ function mavenPomIncludesModule(pomFile: string, relPath: string): boolean {
 export function detectAndroidHome(
   workspaceRoot: string,
   env: NodeJS.ProcessEnv = process.env,
+  repositoryBoundary: string = workspaceRoot,
 ): string | undefined {
   for (const key of ['ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const) {
     const val = env[key]?.trim();
@@ -211,9 +243,12 @@ export function detectAndroidHome(
   if (fromLocalProperties && isDirectory(fromLocalProperties)) {
     const canonicalSdk = normalizeExistingPath(fromLocalProperties);
     const canonicalWorkspace = normalizeExistingPath(workspaceRoot);
+    const canonicalBoundary = normalizeExistingPath(repositoryBoundary);
     const relToWorkspace = path.relative(canonicalWorkspace, canonicalSdk);
-    // Security: refuse a repo-local `local.properties` `sdk.dir` pointing inside the repository.
-    if (relToWorkspace.startsWith('..') || path.isAbsolute(relToWorkspace)) {
+    const relToBoundary = path.relative(canonicalBoundary, canonicalSdk);
+    // Security: refuse a repo-local `local.properties` `sdk.dir` pointing inside the workspace
+    // or anywhere else inside the enclosing Git repository boundary.
+    if (isRelativeOutside(relToWorkspace) && isRelativeOutside(relToBoundary)) {
       return canonicalSdk;
     }
   }
@@ -494,6 +529,33 @@ function collectAncestors(startDir: string): string[] {
     current = parent;
   }
   return result;
+}
+
+function canonicalizePathWithMissingLeaf(resolvedPath: string): string {
+  try {
+    return fs.realpathSync.native(resolvedPath);
+  } catch {
+    // Walk up until an existing ancestor is found so symlinks above a missing leaf are resolved.
+    const trailing: string[] = [];
+    let current = resolvedPath;
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolvedPath;
+      }
+      trailing.unshift(path.basename(current));
+      current = parent;
+      try {
+        return path.join(fs.realpathSync.native(current), ...trailing);
+      } catch {
+        // Keep walking up.
+      }
+    }
+  }
+}
+
+function isRelativeOutside(rel: string): boolean {
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
 function normalizeExistingPath(filePath: string): string {

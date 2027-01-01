@@ -237,4 +237,71 @@ describe('createKotlinIntelMcpServer', () => {
       await pool.shutdownAll();
     }
   });
+
+  it('enforces allowedRoots before reading files and logs denied audit events without leaking secrets', async () => {
+    const allowedRepo = createTempRepo();
+    const secretDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kt-mcp-secret-')));
+    tempDirs.push(secretDir);
+    const secretFile = path.join(secretDir, '.env');
+    fs.writeFileSync(secretFile, 'API_SECRET=super_sensitive_value\n', 'utf8');
+    const auditFile = path.join(allowedRepo.root, '.audit', 'allowed-roots.jsonl');
+
+    const pool = new WorkspacePool(loadBrokerConfig({ allowedRoots: [allowedRepo.root] }), {
+      enableIdleReaper: false,
+      engineFactory: async (ws) => new StubEngine(ws.root),
+    });
+
+    const server = createKotlinIntelMcpServer(pool, {
+      auditLogger: new AuditLogger(auditFile),
+    });
+    const client = new Client({ name: 'roots-client', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // Allowed repo works normally.
+      const okRes = await client.callTool({
+        name: 'kotlin_hover',
+        arguments: { path: allowedRepo.file, line: 2, symbol: 'computeTotal' },
+      });
+      expect(okRes.isError).toBeFalsy();
+
+      // Hover with symbol snapping against a file outside allowedRoots is denied before disk read.
+      const deniedHover = await client.callTool({
+        name: 'kotlin_hover',
+        arguments: { path: secretFile, line: 1, symbol: 'nonexistent' },
+      });
+      expect(deniedHover.isError).toBe(true);
+      const deniedHoverText = (deniedHover.content as Array<{ text: string }>)[0]?.text ?? '';
+      expect(deniedHoverText).toContain('outside configured allowedRoots');
+      expect(deniedHoverText).not.toContain('super_sensitive_value');
+
+      // Mixed diagnostics batch containing one outside path is denied atomically.
+      const deniedDiag = await client.callTool({
+        name: 'kotlin_diagnostics',
+        arguments: { paths: [allowedRepo.file, secretFile] },
+      });
+      expect(deniedDiag.isError).toBe(true);
+      expect((deniedDiag.content as Array<{ text: string }>)[0]?.text).toContain(
+        'outside configured allowedRoots',
+      );
+
+      const rawLog = fs.readFileSync(auditFile, 'utf8');
+      expect(rawLog).not.toContain('super_sensitive_value');
+      const events = rawLog
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { tool: string; outcome: string });
+      expect(events.map((e) => `${e.tool}:${e.outcome}`)).toEqual([
+        'kotlin_hover:allowed',
+        'kotlin_hover:denied',
+        'kotlin_diagnostics:denied',
+      ]);
+    } finally {
+      await client.close();
+      await server.close();
+      await pool.shutdownAll();
+    }
+  });
 });

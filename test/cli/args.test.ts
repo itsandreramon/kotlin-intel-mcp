@@ -1,7 +1,10 @@
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parseAllowedRootsList } from '../../src/broker/config.js';
 import {
   hasAnyFlag,
   positionalArgs,
+  readAllFlags,
   readAnyFlag,
   resolveCliCommand,
 } from '../../src/cli/args.js';
@@ -46,5 +49,21 @@ describe('CLI argument helpers & aliases', () => {
     expect(readAnyFlag(renArgs, ['--symbol', '-s'])).toBe('greet');
     expect(hasAnyFlag(renArgs, ['--apply', '-a'])).toBe(true);
     expect(positionalArgs(renArgs, ['--symbol', '-s'])).toEqual(['File.kt', '4', 'welcome']);
+
+    const rootsArgs = [
+      '--allowed-roots',
+      `/tmp/a${path.delimiter}/tmp/b`,
+      '--allowed-roots',
+      '/tmp/c',
+    ];
+    expect(readAllFlags(rootsArgs, ['--allowed-roots'])).toEqual([
+      `/tmp/a${path.delimiter}/tmp/b`,
+      '/tmp/c',
+    ]);
+    expect(parseAllowedRootsList(readAllFlags(rootsArgs, ['--allowed-roots']))).toEqual([
+      path.resolve('/tmp/a'),
+      path.resolve('/tmp/b'),
+      path.resolve('/tmp/c'),
+    ]);
   });
 });

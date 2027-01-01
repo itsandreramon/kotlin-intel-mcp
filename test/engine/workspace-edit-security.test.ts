@@ -193,9 +193,16 @@ describe('workspace edit boundary & archive security guards', () => {
         '/tmp/unpack',
       ),
     ).toThrow(/Unsafe special file/);
+
+    expect(() =>
+      assertSafeTarVerboseListing(
+        ['srwxr-xr-x 0/0 0 2026-01-01 00:00 kotlin-server/sock'],
+        '/tmp/unpack',
+      ),
+    ).toThrow(/Unsafe special file/);
   });
 
-  it('rejects zip symlink-traversal chains and special files before extraction', () => {
+  it('rejects zip symlink-traversal chains (including unnormalized paths) and special files before extraction', () => {
     expect(() =>
       assertSafeZipVerboseListing(
         [
@@ -218,8 +225,35 @@ describe('workspace edit boundary & archive security guards', () => {
 
     expect(() =>
       assertSafeZipVerboseListing(
+        [
+          'lrwxr-xr-x  3.0 unx   10 tx stor 26-Dec-01 00:00 kotlin-server/escape',
+          '-rw-r--r--  3.0 unx   10 tx defN 26-Dec-01 00:00 ./kotlin-server//escape/pwned.txt',
+        ],
+        ['kotlin-server/escape', './kotlin-server//escape/pwned.txt'],
+      ),
+    ).toThrow(/writes through symlink/);
+
+    expect(() =>
+      assertSafeZipVerboseListing(
+        [
+          'lrwxr-xr-x  3.0 unx   10 tx stor 26-Dec-01 00:00 ./kotlin-server/escape/',
+          '-rw-r--r--  3.0 unx   10 tx defN 26-Dec-01 00:00 kotlin-server/sub/../escape/pwned.txt',
+        ],
+        ['./kotlin-server/escape/', 'kotlin-server/sub/../escape/pwned.txt'],
+      ),
+    ).toThrow(/writes through symlink/);
+
+    expect(() =>
+      assertSafeZipVerboseListing(
         ['prw-r--r--  3.0 unx    0 tx stor 26-Dec-01 00:00 kotlin-server/pipe'],
         ['kotlin-server/pipe'],
+      ),
+    ).toThrow(/Unsafe special file/);
+
+    expect(() =>
+      assertSafeZipVerboseListing(
+        ['srwxr-xr-x  3.0 unx    0 tx stor 26-Dec-01 00:00 kotlin-server/sock'],
+        ['kotlin-server/sock'],
       ),
     ).toThrow(/Unsafe special file/);
   });
@@ -297,7 +331,15 @@ describe('workspace edit boundary & archive security guards', () => {
     const validIndex = path.join(jbRoot, 'workspaces', 'abc123', 'index');
     fs.mkdirSync(validIndex, { recursive: true });
 
+    const validBrokerIndex = path.join(brokerCache, 'indexes', 'ws1');
+    const managedLspDir = path.join(brokerCache, 'kotlin-lsp', '271.6135.0');
+    fs.mkdirSync(validBrokerIndex, { recursive: true });
+    fs.mkdirSync(managedLspDir, { recursive: true });
+
     expect(isSafeCacheDirToDelete(validIndex, brokerCache, fakeHome)).toBe(true);
+    expect(isSafeCacheDirToDelete(validBrokerIndex, brokerCache, fakeHome)).toBe(true);
+    expect(isSafeCacheDirToDelete(path.join(brokerCache, 'kotlin-lsp'), brokerCache, fakeHome)).toBe(false);
+    expect(isSafeCacheDirToDelete(managedLspDir, brokerCache, fakeHome)).toBe(false);
     expect(isSafeCacheDirToDelete(jbRoot, brokerCache, fakeHome)).toBe(false);
     expect(isSafeCacheDirToDelete(fakeHome, brokerCache, fakeHome)).toBe(false);
     expect(isSafeCacheDirToDelete('/', brokerCache, fakeHome)).toBe(false);

@@ -70,6 +70,18 @@ export function readAnyFlag(args: readonly string[], flags: readonly string[]): 
   return undefined;
 }
 
+export function readAllFlags(args: readonly string[], flags: readonly string[]): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index]!;
+    if (flags.includes(token) && args[index + 1] !== undefined) {
+      values.push(args[index + 1]!);
+      index += 1;
+    }
+  }
+  return values;
+}
+
 export function positionalArgs(
   args: readonly string[],
   flagsWithValue: readonly string[],
